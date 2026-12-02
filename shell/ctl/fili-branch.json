@@ -69,11 +69,6 @@
       "keys": "Delete"
     },
     {
-      "name": "toggle-sidebar",
-      "label": "Show Sidebar",
-      "keys": "F9"
-    },
-    {
       "name": "toggle-graph",
       "label": "Show the Tree"
     },

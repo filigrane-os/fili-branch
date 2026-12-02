@@ -53,11 +53,6 @@ ApplicationWindow {
     readonly property var allBranches: detail.path === repoPath && detail.branches ? detail.branches : []
     // Branches whose pull request is over (merged or closed, the branch has not moved since) can be hidden: they wait for nothing
     // The tree: the commits of the selected branch and of the default branch (all branches when none is selected)
-    // The sidebar is closed with the button of the header (F9): the open project then shows as a tab above the content
-    property bool sidebarOpen: Fili.uiState("sidebar") !== "0"
-    onSidebarOpenChanged: Fili.setUiState("sidebar", sidebarOpen ? "1" : "0")
-    // The tab of the closed sidebar: the open project alone (Alt+Up / Alt+Down still change it)
-    readonly property var tabRepos: repos.filter(r => r.path === repoPath)
     property bool showGraph: Fili.uiState("graph") !== "false"
     property string graphText: "[]"
     readonly property var graphRows: JSON.parse(graphText)
@@ -182,7 +177,6 @@ ApplicationWindow {
         "previous-repository": { on: () => !win.typing, run: () => win.stepRepo(-1) },
         "merge": { on: () => !win.typing && win.selected !== null && win.selected.can_merge, run: () => win.askMerge(win.selected) },
         "delete-branch": { on: () => !win.typing && win.selected !== null && !win.selected.protected, run: () => win.askDelete(win.selected) },
-        "toggle-sidebar": { on: () => true, run: () => win.sidebarOpen = !win.sidebarOpen },
         "toggle-graph": { on: () => true, run: () => { win.showGraph = !win.showGraph; Fili.setUiState("graph", win.showGraph ? "true" : "false"); } },
         "toggle-finished": { on: () => true, run: () => { win.hideFinished = !win.hideFinished; Fili.setUiState("hideFinished", win.hideFinished ? "true" : "false"); } },
         "run-tests": { on: () => !win.typing && win.selected !== null && win.hasTests, run: () => br.runTests(win.repoPath, win.selected.name) },
@@ -237,7 +231,6 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Down"; enabled: !win.typing; onActivated: win.runAction("next-repository") }
     Shortcut { sequence: "Alt+Up"; enabled: !win.typing; onActivated: win.runAction("previous-repository") }
     Shortcut { sequence: "Return"; enabled: !win.typing && !win.aboutOpen; onActivated: win.runAction("merge") }
-    Shortcut { sequence: "F9"; onActivated: win.runAction("toggle-sidebar") }
     Shortcut { sequence: "Delete"; enabled: !win.typing; onActivated: win.runAction("delete-branch") }
     Shortcut { sequence: "T"; enabled: !win.typing; onActivated: win.runAction("run-tests") }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing; onActivated: win.runAction("undo") }
@@ -261,19 +254,9 @@ ApplicationWindow {
             color: win.attending ? FiliTheme.accentColor : FiliTheme.background
             MouseArea { anchors.fill: parent; z: -1; enabled: win.attending; onClicked: win.attentionText = "" }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: FiliTheme.borderWidth; color: FiliTheme.divider }
-            FiliIconButton {
-                id: sidebarButton
-                anchors { left: parent.left; leftMargin: FiliTheme.margin - 4; verticalCenter: parent.verticalCenter }
-                name: "sidebar"
-                tip: win.sidebarOpen ? Fili.tr("Hide the sidebar") : Fili.tr("Show the sidebar")
-                hint: "F9"
-                toggled: win.sidebarOpen
-                ink: win.attending ? win.onAccent : FiliTheme.text
-                onClicked: win.runAction("toggle-sidebar")
-            }
             Text {
                 id: titleText
-                anchors { left: sidebarButton.right; leftMargin: FiliTheme.space3; right: refreshButton.left; rightMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
+                anchors { left: parent.left; leftMargin: FiliTheme.margin; right: refreshButton.left; rightMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
                 text: win.detail.path === win.repoPath && win.detail.name ? win.detail.name : "Aiguillage"
                 elide: Text.ElideRight
                 font.family: FiliTheme.font
@@ -324,8 +307,7 @@ ApplicationWindow {
         FiliSidebar {
             id: side
             anchors { top: toolbar.bottom; bottom: debug.top; left: parent.left }
-            visible: win.sidebarOpen
-            width: visible ? FiliTheme.sidebarWidth : 0
+            width: FiliTheme.sidebarWidth
             FiliSidebarSection {
                 title: Fili.tr("To merge")
                 count: win.waiting.length > 0 ? String(win.waiting.length) : ""
@@ -371,22 +353,9 @@ ApplicationWindow {
         Item {
             id: content
             anchors { top: toolbar.bottom; bottom: debug.top; left: side.right; right: parent.right }
-            // The sidebar is closed: the projects are tabs, the open one is the current tab
-            FiliTabBar {
-                id: repoTabs
-                visible: !win.sidebarOpen && win.repos.length > 0
-                width: parent.width
-                height: visible ? FiliTheme.tabBarHeight : 0
-                closable: false
-                detachable: false
-                model: win.tabRepos.map(r => ({ label: r.name, count: r.unmerged > 0 ? String(r.unmerged) : "" }))
-                currentIndex: Math.max(0, win.tabRepos.findIndex(r => r.path === win.repoPath))
-                onTabClicked: index => win.openRepo(win.tabRepos[index].path)
-            }
             // What the repository is: where, the default branch, the branch the user is on
             Item {
                 id: info
-                y: repoTabs.height
                 visible: win.repoPath !== "" && win.detail.path === win.repoPath
                 width: parent.width - (graphPanel.visible ? graphPanel.width : 0)
                 height: visible ? 52 : 0
@@ -445,7 +414,7 @@ ApplicationWindow {
             Rectangle {
                 id: graphPanel
                 visible: win.showGraph && win.repoPath !== "" && content.width > 820
-                anchors { top: repoTabs.bottom; bottom: parent.bottom; right: parent.right }
+                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                 width: Math.min(420, Math.max(300, Math.round(content.width * 0.36)))
                 color: FiliTheme.backgroundDeep
                 Rectangle { anchors.left: parent.left; height: parent.height; width: FiliTheme.borderWidth; color: FiliTheme.divider }
