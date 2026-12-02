@@ -52,6 +52,20 @@ ApplicationWindow {
     readonly property bool typing: confirm.visible || deleteDialog.visible
     readonly property var allBranches: detail.path === repoPath && detail.branches ? detail.branches : []
     // Branches whose pull request is over (merged or closed, the branch has not moved since) can be hidden: they wait for nothing
+    // The tree: the commits of the selected branch and of the default branch (all branches when none is selected)
+    property bool showGraph: Fili.uiState("graph") !== "false"
+    property string graphText: "[]"
+    readonly property var graphRows: JSON.parse(graphText)
+    readonly property int graphLanes: graphRows.reduce((m, c) => Math.max(m, c.width), 1)
+    function refreshGraph() {
+        if (repoPath === "" || detail.path !== repoPath || !showGraph)
+            return;
+        const text = br.graph(repoPath, selectedName);
+        if (text !== graphText)
+            graphText = text;
+    }
+    onAllBranchesChanged: Qt.callLater(refreshGraph)
+    onShowGraphChanged: Qt.callLater(refreshGraph)
     property bool hideFinished: Fili.uiState("hideFinished") !== "false"
     readonly property int finishedCount: allBranches.filter(b => b.finished).length
     readonly property var branches: hideFinished ? allBranches.filter(b => !b.finished) : allBranches
@@ -94,7 +108,7 @@ ApplicationWindow {
         openRepo(all[Math.max(0, Math.min(all.length - 1, at < 0 ? 0 : at + n))].path);
     }
     function quit() { Qt.quit(); }
-    onSelectedNameChanged: Qt.callLater(publishContext)
+    onSelectedNameChanged: { Qt.callLater(publishContext); Qt.callLater(refreshGraph); }
     onBranchesChanged: Qt.callLater(publishContext)
     Component.onDestruction: br.clearContext()
     // What the window shows, for the assistant and `fili-context`
@@ -163,6 +177,7 @@ ApplicationWindow {
         "previous-repository": { on: () => !win.typing, run: () => win.stepRepo(-1) },
         "merge": { on: () => !win.typing && win.selected !== null && win.selected.can_merge, run: () => win.askMerge(win.selected) },
         "delete-branch": { on: () => !win.typing && win.selected !== null && !win.selected.protected, run: () => win.askDelete(win.selected) },
+        "toggle-graph": { on: () => true, run: () => { win.showGraph = !win.showGraph; Fili.setUiState("graph", win.showGraph ? "true" : "false"); } },
         "toggle-finished": { on: () => true, run: () => { win.hideFinished = !win.hideFinished; Fili.setUiState("hideFinished", win.hideFinished ? "true" : "false"); } },
         "run-tests": { on: () => !win.typing && win.selected !== null && win.hasTests, run: () => br.runTests(win.repoPath, win.selected.name) },
         "undo": { on: () => !win.typing && br.lastMerge() !== "", run: () => br.undoMerge() },
@@ -342,13 +357,13 @@ ApplicationWindow {
             Item {
                 id: info
                 visible: win.repoPath !== "" && win.detail.path === win.repoPath
-                width: parent.width
+                width: parent.width - (graphPanel.visible ? graphPanel.width : 0)
                 height: visible ? 52 : 0
                 Column {
                     anchors { left: parent.left; leftMargin: FiliTheme.margin; right: parent.right; rightMargin: FiliTheme.margin; verticalCenter: parent.verticalCenter }
                     spacing: 2
                     Text {
-                        width: parent.width
+                        width: parent.width - (finishedBox.visible ? finishedBox.width + FiliTheme.space3 : 0)
                         elide: Text.ElideMiddle
                         text: win.repoPath
                         font.family: FiliTheme.mono
@@ -365,8 +380,9 @@ ApplicationWindow {
                     }
                 }
                 FiliCheckBox {
+                    id: finishedBox
                     visible: win.finishedCount > 0
-                    anchors { right: parent.right; rightMargin: FiliTheme.margin; bottom: parent.bottom; bottomMargin: FiliTheme.space2 }
+                    anchors { right: parent.right; rightMargin: FiliTheme.margin; top: parent.top; topMargin: 4 }
                     checked: win.hideFinished
                     label: Fili.tr("Hide branches whose PR is over (%1)").replace("%1", win.finishedCount)
                     onToggled: win.runAction("toggle-finished")
@@ -375,7 +391,7 @@ ApplicationWindow {
             }
             ListView {
                 id: list
-                anchors { top: info.bottom; bottom: parent.bottom; left: parent.left; right: parent.right; rightMargin: scroll.width }
+                anchors { top: info.bottom; bottom: parent.bottom; left: parent.left; right: graphPanel.visible ? graphPanel.left : parent.right; rightMargin: scroll.width }
                 clip: true
                 model: win.branches
                 boundsBehavior: Flickable.StopAtBounds
@@ -393,11 +409,47 @@ ApplicationWindow {
                     onTestsRequested: { win.selectedName = modelData.name; br.runTests(win.repoPath, modelData.name); }
                 }
             }
-            FiliScrollBar { id: scroll; flick: list; anchors { top: info.bottom; bottom: parent.bottom; right: parent.right } }
+            FiliScrollBar { id: scroll; flick: list; anchors { top: info.bottom; bottom: parent.bottom; right: graphPanel.visible ? graphPanel.left : parent.right } }
+            // ---- The tree, third panel ---------------------------------------------------------------------------
+            Rectangle {
+                id: graphPanel
+                visible: win.showGraph && win.repoPath !== "" && content.width > 820
+                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                width: Math.min(420, Math.max(300, Math.round(content.width * 0.36)))
+                color: FiliTheme.backgroundDeep
+                Rectangle { anchors.left: parent.left; height: parent.height; width: FiliTheme.borderWidth; color: FiliTheme.divider }
+                Item {
+                    id: graphHead
+                    width: parent.width
+                    height: 52
+                    Column {
+                        anchors { left: parent.left; leftMargin: FiliTheme.margin; right: parent.right; rightMargin: FiliTheme.margin; verticalCenter: parent.verticalCenter }
+                        spacing: 2
+                        Text { width: parent.width; text: Fili.tr("Tree"); font.family: FiliTheme.font; font.pixelSize: FiliTheme.sizeSmall; font.weight: FiliTheme.weightAccent; font.capitalization: Font.AllUppercase; font.letterSpacing: 1; color: FiliTheme.muted }
+                        Text { width: parent.width; elide: Text.ElideMiddle; text: win.selectedName !== "" ? win.selectedName + "  ↔  " + win.defaultBranch : Fili.tr("All branches"); font.family: FiliTheme.mono; font.pixelSize: FiliTheme.sizeList; color: FiliTheme.text }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: FiliTheme.borderWidth; color: FiliTheme.divider }
+                }
+                ListView {
+                    id: graphList
+                    anchors { top: graphHead.bottom; bottom: parent.bottom; left: parent.left; right: parent.right; rightMargin: graphScroll.width }
+                    clip: true
+                    model: win.graphRows
+                    boundsBehavior: Flickable.StopAtBounds
+                    KineticScroll {}
+                    delegate: GraphRow {
+                        required property var modelData
+                        width: graphList.width
+                        commit: modelData
+                        lanes: win.graphLanes
+                    }
+                }
+                FiliScrollBar { id: graphScroll; flick: graphList; anchors { top: graphHead.bottom; bottom: parent.bottom; right: parent.right } }
+            }
             // Nothing to show: say why
             Text {
-                anchors { centerIn: parent; verticalCenterOffset: 20 }
-                width: Math.min(parent.width - 2 * FiliTheme.margin, 420)
+                anchors { centerIn: parent; verticalCenterOffset: 20; horizontalCenterOffset: graphPanel.visible ? -graphPanel.width / 2 : 0 }
+                width: Math.min(parent.width - (graphPanel.visible ? graphPanel.width : 0) - 2 * FiliTheme.margin, 420)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 visible: win.branches.length === 0

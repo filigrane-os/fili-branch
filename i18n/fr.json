@@ -107,5 +107,7 @@
  "The branch on origin (the server)": "La branche sur origin (le serveur)",
  "Its pull request is over and the branch has not changed since. Undo brings it back.": "Sa pull request est terminée et la branche n'a pas bougé depuis. Annuler la remet.",
  "This branch is not merged: its commits would be lost. Undo brings it back.": "Cette branche n'est pas mergée : ses commits seraient perdus. Annuler la remet.",
- "%1 deleted": "%1 supprimée"
+ "%1 deleted": "%1 supprimée",
+ "Tree": "Arbre",
+ "All branches": "Toutes les branches"
 }

@@ -438,6 +438,95 @@ pub fn temp_dir(what: &str) -> PathBuf {
     base.join(format!("fili-branch-{what}-{}-{nanos}", std::process::id()))
 }
 
+/// The commit graph drawn next to the branches: the last `limit` commits reachable from `branch` and from the default branch (or
+/// from every branch when `branch` is empty), newest first, each with the lane it sits in and the lines that cross its row.
+/// Row `i` is drawn from its top edge to its bottom edge: `incoming` joins the lanes that were open above to the commit
+/// (`[from, to]` columns at the top and at the centre), `outgoing` leaves it towards the lanes open below (`[from, to]` at the centre
+/// and at the bottom).
+pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
+    let base = base_ref(repo, default);
+    let n = format!("-n{limit}");
+    let fmt = "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1f%D";
+    let mut args = vec!["log", "--topo-order", "--decorate=short", fmt, &n];
+    if branch.is_empty() {
+        args.push("--all");
+    } else {
+        args.push(branch);
+        args.push(&base);
+    }
+    let Some(text) = out(repo, &args) else { return json!([]) };
+    // what only the branch holds (shown filled), the rest is shared history
+    let own: HashSet<String> = if branch.is_empty() {
+        HashSet::new()
+    } else {
+        out(repo, &["rev-list", &format!("{base}..{branch}")]).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
+    };
+    struct C {
+        sha: String,
+        parents: Vec<String>,
+        subject: String,
+        author: String,
+        time: i64,
+        refs: Vec<String>,
+    }
+    let commits: Vec<C> = text
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\u{1f}').collect();
+            let [sha, parents, subject, author, time, refs] = f[..] else { return None };
+            let refs = refs
+                .split(", ")
+                .map(|r| r.trim_start_matches("HEAD -> ").to_string())
+                .filter(|r| !r.is_empty() && r != "HEAD" && !r.ends_with("/HEAD"))
+                .collect();
+            Some(C { sha: sha.into(), parents: parents.split_whitespace().map(String::from).collect(), subject: subject.into(), author: author.into(), time: time.parse().unwrap_or(0), refs })
+        })
+        .collect();
+    let mut lanes: Vec<Option<String>> = Vec::new();
+    let mut rows = Vec::new();
+    for c in &commits {
+        let before = lanes.clone();
+        // the lanes waiting for this commit join it; it sits in the first of them, or in a free lane
+        let mine: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.as_deref() == Some(c.sha.as_str())).map(|(i, _)| i).collect();
+        let col = mine.first().copied().unwrap_or_else(|| lanes.iter().position(Option::is_none).unwrap_or_else(|| { lanes.push(None); lanes.len() - 1 }));
+        for &i in &mine {
+            lanes[i] = None;
+        }
+        // its parents: the first continues in its lane, the others take another lane (or the one already waiting for them)
+        let mut leaves: Vec<(usize, usize)> = Vec::new();
+        for (k, p) in c.parents.iter().enumerate() {
+            if let Some(j) = lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
+                leaves.push((col, j));
+                continue;
+            }
+            let j = if k == 0 && lanes.get(col).is_some_and(Option::is_none) { col } else { lanes.iter().position(Option::is_none).unwrap_or_else(|| { lanes.push(None); lanes.len() - 1 }) };
+            if j >= lanes.len() {
+                lanes.resize(j + 1, None);
+            }
+            lanes[j] = Some(p.clone());
+            leaves.push((col, j));
+        }
+        while lanes.last().is_some_and(Option::is_none) {
+            lanes.pop();
+        }
+        let incoming: Vec<[usize; 2]> = before.iter().enumerate().filter_map(|(i, l)| l.as_ref().map(|s| [i, if *s == c.sha { col } else { i }])).collect();
+        let leaving: HashSet<usize> = leaves.iter().map(|(_, j)| *j).collect();
+        let mut outgoing: Vec<[usize; 2]> = leaves.iter().map(|(a, b)| [*a, *b]).collect();
+        for (j, l) in lanes.iter().enumerate() {
+            if l.is_some() && !leaving.contains(&j) {
+                outgoing.push([j, j]);
+            }
+        }
+        rows.push(json!({
+            "sha": c.sha, "short": c.sha.chars().take(8).collect::<String>(), "subject": c.subject, "author": c.author, "time": c.time,
+            "refs": c.refs, "col": col, "incoming": incoming, "outgoing": outgoing,
+            "merge": c.parents.len() > 1, "own": own.contains(&c.sha),
+            "width": before.len().max(lanes.len()).max(col + 1),
+        }));
+    }
+    json!(rows)
+}
+
 /// A repository for the sidebar: path, name, current and default branch, whether it is dirty, the unmerged branches
 pub fn summary(repo: &Path) -> Value {
     let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -674,6 +763,32 @@ mod tests {
         assert!(delete_branch(&local, "main", "old", false, false).is_err());
         let _ = fs::remove_dir_all(remote);
         let _ = fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn the_graph_shows_the_fork_and_the_merge() {
+        let r = repo("graph");
+        sh(&r, &["switch", "-q", "-c", "feature"]);
+        write(&r, "f.txt", "f\n");
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "feature work"]);
+        sh(&r, &["switch", "-q", "main"]);
+        write(&r, "m.txt", "m\n");
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "main work"]);
+        let rows = graph(&r, "main", "feature", 20);
+        let rows = rows.as_array().unwrap();
+        let subjects: Vec<&str> = rows.iter().map(|x| x["subject"].as_str().unwrap()).collect();
+        assert_eq!(subjects.len(), 3);
+        assert!(subjects.contains(&"feature work") && subjects.contains(&"main work") && subjects.contains(&"first"));
+        let feature = rows.iter().find(|x| x["subject"] == "feature work").unwrap();
+        let main = rows.iter().find(|x| x["subject"] == "main work").unwrap();
+        assert_ne!(feature["col"], main["col"], "the two tips sit in different lanes");
+        assert_eq!(feature["own"], true);
+        assert_eq!(main["own"], false);
+        // the whole repository
+        assert_eq!(graph(&r, "main", "", 20).as_array().unwrap().len(), 3);
+        let _ = fs::remove_dir_all(r);
     }
 
     #[test]

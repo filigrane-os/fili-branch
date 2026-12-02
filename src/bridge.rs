@@ -135,6 +135,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "mergeBlocker"]
         fn merge_blocker(self: &Branch, path: &QString, branch: &QString, target: &QString) -> QString;
+        // The commit graph of a branch and the default branch (all branches when `branch` is empty) as JSON rows, see git::graph
+        #[qinvokable]
+        fn graph(self: &Branch, path: &QString, branch: &QString) -> QString;
         // Deletes a branch here and/or on origin; Undo brings it back
         #[qinvokable]
         #[cxx_name = "deleteBranch"]
@@ -537,6 +540,12 @@ impl qobject::Branch {
                 show(&qt, path, git::detail(&repo).to_string());
             }
         });
+    }
+
+    pub fn graph(&self, path: &QString, branch: &QString) -> QString {
+        let repo = std::path::PathBuf::from(path.to_string());
+        let default = git::default_branch(&repo).unwrap_or_default();
+        QString::from(&git::graph(&repo, &default, &branch.to_string(), 70).to_string())
     }
 
     pub fn merge_blocker(&self, path: &QString, branch: &QString, target: &QString) -> QString {

@@ -14,7 +14,7 @@ fn main() {
     }
     CxxQtBuilder::new_qml_module(
         QmlModule::new("Fili.Branch")
-            .qml_files(["qml/Main.qml", "qml/BranchRow.qml", "qml/RepoRow.qml"])
+            .qml_files(["qml/Main.qml", "qml/BranchRow.qml", "qml/RepoRow.qml", "qml/GraphRow.qml"])
             .depend("Fili.UI")
             .depend("QtQuick")
             .depend("QtQuick.Controls"),

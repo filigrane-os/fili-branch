@@ -69,6 +69,10 @@
       "keys": "Delete"
     },
     {
+      "name": "toggle-graph",
+      "label": "Show the Tree"
+    },
+    {
       "name": "toggle-finished",
       "label": "Hide Branches with a Finished PR"
     },
