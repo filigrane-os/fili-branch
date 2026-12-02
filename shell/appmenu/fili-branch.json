@@ -99,6 +99,11 @@
    "label": "View",
    "children": [
     {
+     "label": "Show Sidebar",
+     "exec": "fili-branch ctl --pid %pid action toggle-sidebar",
+     "keys": "F9"
+    },
+    {
      "label": "Refresh",
      "exec": "fili-branch ctl --pid %pid action refresh",
      "keys": "Ctrl+R"
