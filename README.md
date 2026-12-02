@@ -1,0 +1,20 @@
+# Aiguillage (`fili-branch`)
+
+The git projects of the machine in one window: a sidebar of repositories (those with branches waiting come first), and for the open one the branches that are **not merged yet** into the default branch, each with
+
+- how far it is (`+3 −1`: commits ahead and behind) and its last commit;
+- whether merging it **would conflict** (`git merge-tree`, nothing is written to your working tree);
+- what is known of its **tests**: the checks of GitHub for a pushed branch (`gh`, optional), or the test command of the repository run here on demand in a temporary worktree (`make check`, `make test` or `cargo test`; `.git/fili-branch-test` overrides it, `none` turns it off);
+- a **Merge** button: a `--no-ff` merge into the default branch. It is done in a temporary worktree when that branch is not the one you are on, so your checkout and its uncommitted work stay as they are. Nothing is ever pushed, and **Undo** puts the branch back (only if nothing was committed on it since).
+
+Settings, optional: `~/.config/filigrane/fili-branch.toml`
+
+```toml
+[branch]
+roots = ["~/Projects"]   # the folders searched for git repositories
+depth = 3                # how many levels down
+```
+
+Without the window: `fili-branch list|show|test|merge|undo` (`fili-branch help`), and `fili-branch ctl` drives an open window.
+
+Rust + Qt Quick ([Fili.UI](https://github.com/filigrane-os/fili-ui)). `make` builds, `make test` checks, `make dev` then `make run` is the development loop. GPL-3.0-or-later.

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Aiguillage
+GenericName=Git projects
+GenericName[fr]=Projets git
+Comment=The git projects of this machine, their unmerged branches and their tests
+Comment[fr]=Les projets git de cette machine, leurs branches non mergées et leurs tests
+Exec=fili-branch %F
+Icon=fili-branch
+Keywords=git;branch;merge;aiguillage;projects;projets;repository;dépôt;
+Categories=Development;
+Terminal=false
+StartupWMClass=fili-branch

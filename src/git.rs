@@ -1,0 +1,501 @@
+//! Everything Aiguillage knows about git, by calling the `git` program (never a library: same behaviour as the terminal, nothing
+//! to link). Repositories are found under the configured roots; for each one the branches that are not merged into the default
+//! branch are listed, with their distance to it, whether merging them would conflict (`git merge-tree`, the working tree is
+//! never touched) and what is known of their tests (see checks.rs). A merge is done in a temporary worktree when the default
+//! branch is not the one checked out, so the user's own checkout and its changes stay as they are.
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use serde_json::{Value, json};
+
+/// Runs `git -C dir args...`: (success, stdout, stderr)
+pub fn git(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    match Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").output() {
+        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).trim_end().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => (false, String::new(), e.to_string()),
+    }
+}
+
+fn out(dir: &Path, args: &[&str]) -> Option<String> {
+    let (ok, o, _) = git(dir, args);
+    ok.then_some(o)
+}
+
+/// The folders searched for repositories: `roots` of the settings, `~/Projects` by default
+pub fn roots() -> Vec<PathBuf> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let listed = crate::settings::roots();
+    if listed.is_empty() { vec![home.join("Projects")] } else { listed.into_iter().map(|r| expand(&r, &home)).collect() }
+}
+
+fn expand(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if path == "~" => home.to_path_buf(),
+        None => PathBuf::from(path),
+    }
+}
+
+/// Folders that are never searched: dependencies and build output hold clones that are nobody's project
+const SKIPPED: [&str; 8] = ["node_modules", "target", ".cache", ".cargo", ".rustup", "vendor", "build", "dist"];
+
+/// The repositories (folders holding a `.git` directory) under the roots, down to `depth` levels; a repository is not searched
+/// inside (its submodules and worktrees are not projects of their own)
+pub fn discover(roots: &[PathBuf], depth: usize) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+        if dir.join(".git").is_dir() {
+            if seen.insert(dir.to_path_buf()) {
+                found.push(dir.to_path_buf());
+            }
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        let Ok(read) = fs::read_dir(dir) else { return };
+        let mut children: Vec<PathBuf> = read
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                !n.starts_with('.') && !SKIPPED.contains(&n.as_str())
+            })
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for c in children {
+            walk(&c, depth - 1, found, seen);
+        }
+    }
+    let (mut found, mut seen) = (Vec::new(), HashSet::new());
+    for r in roots {
+        walk(r, depth, &mut found, &mut seen);
+    }
+    found.sort();
+    found
+}
+
+/// The default branch: what `origin/HEAD` points to, else `main`, `master`, `develop`, else the checked-out one
+pub fn default_branch(repo: &Path) -> Option<String> {
+    if let Some(r) = out(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        if let Some(name) = r.strip_prefix("origin/") {
+            if exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}")) {
+                return Some(name.to_string());
+            }
+        }
+    }
+    for name in ["main", "master", "develop"] {
+        if exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}")) {
+            return Some(name.to_string());
+        }
+    }
+    current_branch(repo)
+}
+
+pub fn current_branch(repo: &Path) -> Option<String> {
+    out(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty())
+}
+
+fn exists(repo: &Path, full: &str) -> bool {
+    git(repo, &["show-ref", "--verify", "--quiet", full]).0
+}
+
+/// Whether the working tree has changes (tracked files modified, staged, or untracked files that are not ignored)
+pub fn dirty(repo: &Path) -> bool {
+    out(repo, &["status", "--porcelain", "--untracked-files=normal"]).is_some_and(|s| !s.is_empty())
+}
+
+/// `owner/name` of the GitHub remote `origin`, when it is one
+pub fn github_slug(repo: &Path) -> Option<String> {
+    let url = out(repo, &["remote", "get-url", "origin"])?;
+    let rest = url.strip_prefix("git@github.com:").or_else(|| url.strip_prefix("https://github.com/")).or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let slug = rest.trim_end_matches('/').trim_end_matches(".git");
+    (slug.split('/').count() == 2).then(|| slug.to_string())
+}
+
+/// The ref the default branch is compared with: the local branch, else the one of the remote
+fn base_ref(repo: &Path, default: &str) -> String {
+    if exists(repo, &format!("refs/heads/{default}")) { default.to_string() } else { format!("origin/{default}") }
+}
+
+pub struct Branch {
+    /// What the user calls it: `feature` or `origin/feature` for a branch that exists only on the remote
+    pub name: String,
+    pub remote_only: bool,
+    pub sha: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub subject: String,
+    pub author: String,
+    /// Unix time of the last commit
+    pub time: i64,
+    pub current: bool,
+    /// The branch and its remote counterpart point to the same commit (so what the forge says about it is about this)
+    pub pushed: bool,
+}
+
+/// The branches that are not merged into the default branch, newest first
+pub fn unmerged(repo: &Path, default: &str) -> Vec<Branch> {
+    unmerged_with(repo, default, true)
+}
+
+/// `distances` false skips the two git calls per branch (ahead and behind, pushed): enough to count them
+fn unmerged_with(repo: &Path, default: &str, distances: bool) -> Vec<Branch> {
+    let base = base_ref(repo, default);
+    let current = current_branch(repo);
+    let fmt = "%(refname)%1f%(objectname)%1f%(committerdate:unix)%1f%(authorname)%1f%(contents:subject)";
+    let Some(listing) = out(repo, &["for-each-ref", &format!("--format={fmt}"), "--no-merged", &base, "refs/heads", "refs/remotes/origin"]) else { return Vec::new() };
+    let mut local: Vec<(String, String)> = Vec::new();
+    for l in listing.lines() {
+        let f: Vec<&str> = l.split('\u{1f}').collect();
+        if let (Some(r), Some(s)) = (f.first().and_then(|r| r.strip_prefix("refs/heads/")), f.get(1)) {
+            local.push((r.to_string(), s.to_string()));
+        }
+    }
+    let mut branches = Vec::new();
+    for l in listing.lines() {
+        let f: Vec<&str> = l.split('\u{1f}').collect();
+        let [refname, sha, time, author, subject] = f[..] else { continue };
+        let (name, remote_only) = if let Some(n) = refname.strip_prefix("refs/heads/") {
+            (n.to_string(), false)
+        } else if let Some(n) = refname.strip_prefix("refs/remotes/origin/") {
+            // a remote branch that has a local one is shown once, as the local one
+            if n == "HEAD" || n == default || local.iter().any(|(l, _)| l == n) {
+                continue;
+            }
+            (format!("origin/{n}"), true)
+        } else {
+            continue;
+        };
+        if name == default {
+            continue;
+        }
+        let pushed = distances && !remote_only && out(repo, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{name}")]).is_some_and(|r| r == sha);
+        let (behind, ahead) = if !distances { (0, 0) } else { out(repo, &["rev-list", "--left-right", "--count", &format!("{base}...{sha}")])
+            .and_then(|s| {
+                let mut it = s.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
+                Some((it.next()?, it.next()?))
+            })
+            .unwrap_or((0, 0)) };
+        branches.push(Branch {
+            current: current.as_deref() == Some(name.as_str()),
+            name,
+            remote_only,
+            sha: sha.to_string(),
+            ahead,
+            behind,
+            subject: subject.to_string(),
+            author: author.to_string(),
+            time: time.parse().unwrap_or(0),
+            pushed,
+        });
+    }
+    branches.sort_by(|a, b| b.time.cmp(&a.time));
+    branches
+}
+
+/// Merging `branch` into the default branch: `Ok(files)` is clean (a branch that adds nothing counts as clean), `Err(files)` are the
+/// files that would conflict. Nothing is written to the working tree or the branches (only to the object database).
+pub fn conflicts(repo: &Path, default: &str, branch: &str) -> Result<(), Vec<String>> {
+    let base = base_ref(repo, default);
+    let (ok, o, _) = git(repo, &["merge-tree", "--write-tree", "--name-only", "--no-messages", &base, branch]);
+    if ok {
+        return Ok(());
+    }
+    // first line: the tree, then the conflicted files up to the empty line
+    let files: Vec<String> = o.lines().skip(1).take_while(|l| !l.is_empty()).map(String::from).collect();
+    Err(files)
+}
+
+/// Where a branch is checked out, if anywhere: the path of the worktree
+fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
+    let list = out(repo, &["worktree", "list", "--porcelain"])?;
+    let mut path = None;
+    for l in list.lines() {
+        if let Some(p) = l.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if l.strip_prefix("branch refs/heads/") == Some(branch) {
+            return path;
+        }
+    }
+    None
+}
+
+/// Whether the merge can be done now, and if not why (a sentence for the user)
+pub fn merge_blocker(repo: &Path, default: &str, branch: &str) -> Option<String> {
+    if let Err(files) = conflicts(repo, default, branch) {
+        return Some(if files.is_empty() { "The merge would conflict".to_string() } else { format!("The merge would conflict in {}", files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")) });
+    }
+    if let Some(at) = checked_out_at(repo, default) {
+        if at != repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf()) && at != repo {
+            return Some(format!("{default} is checked out in another worktree ({})", at.display()));
+        }
+        if dirty(repo) {
+            return Some(format!("{default} is checked out and has uncommitted changes"));
+        }
+    }
+    None
+}
+
+/// What a merge did, to undo it: the default branch and where it pointed before
+#[derive(Debug)]
+pub struct Merged {
+    pub before: String,
+    pub after: String,
+}
+
+/// Merges `branch` into the default branch with a merge commit (`--no-ff`), never pushes. When the default branch is checked out
+/// the merge is done in place (the tree is clean, see `merge_blocker`); otherwise in a temporary worktree and the branch is moved
+/// with `update-ref` guarded by its old value, so the user's checkout is not disturbed.
+pub fn merge(repo: &Path, default: &str, branch: &str) -> Result<Merged, String> {
+    if let Some(why) = merge_blocker(repo, default, branch) {
+        return Err(why);
+    }
+    let local = exists(repo, &format!("refs/heads/{default}"));
+    if !local {
+        return Err(format!("{default} has no local branch: check it out once with `git switch {default}`"));
+    }
+    let before = out(repo, &["rev-parse", &format!("refs/heads/{default}")]).ok_or("cannot read the default branch")?;
+    let message = format!("Merge branch '{}' into {default}", branch.strip_prefix("origin/").unwrap_or(branch));
+    let in_place = checked_out_at(repo, default).is_some();
+    if in_place {
+        let (ok, _, err) = git(repo, &["merge", "--no-ff", "--no-edit", "-m", &message, branch]);
+        if !ok {
+            let _ = git(repo, &["merge", "--abort"]);
+            return Err(if err.is_empty() { "the merge failed".into() } else { err });
+        }
+    } else {
+        let tmp = temp_dir("merge");
+        let tmp_s = tmp.display().to_string();
+        let (ok, _, err) = git(repo, &["worktree", "add", "--detach", &tmp_s, &before]);
+        if !ok {
+            return Err(err);
+        }
+        let result = (|| {
+            let (ok, _, err) = git(&tmp, &["merge", "--no-ff", "--no-edit", "-m", &message, branch]);
+            if !ok {
+                return Err(if err.is_empty() { "the merge failed".to_string() } else { err });
+            }
+            let head = out(&tmp, &["rev-parse", "HEAD"]).ok_or("cannot read the merge commit")?;
+            let (ok, _, err) = git(repo, &["update-ref", "-m", &message, &format!("refs/heads/{default}"), &head, &before]);
+            if ok { Ok(()) } else { Err(err) }
+        })();
+        let _ = git(repo, &["worktree", "remove", "--force", &tmp_s]);
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = git(repo, &["worktree", "prune"]);
+        result?;
+    }
+    let after = out(repo, &["rev-parse", &format!("refs/heads/{default}")]).unwrap_or_default();
+    Ok(Merged { before, after })
+}
+
+/// Puts the default branch back where it was before a merge of ours, only if nothing was committed on it since
+pub fn undo_merge(repo: &Path, default: &str, before: &str, after: &str) -> Result<(), String> {
+    let full = format!("refs/heads/{default}");
+    let now = out(repo, &["rev-parse", &full]).ok_or("cannot read the default branch")?;
+    if now != after {
+        return Err(format!("{default} moved since the merge: not undone"));
+    }
+    if checked_out_at(repo, default).is_some() {
+        if dirty(repo) {
+            return Err(format!("{default} is checked out and has uncommitted changes"));
+        }
+        let (ok, _, err) = git(repo, &["reset", "--hard", before]);
+        return if ok { Ok(()) } else { Err(err) };
+    }
+    let (ok, _, err) = git(repo, &["update-ref", &full, before, after]);
+    if ok { Ok(()) } else { Err(err) }
+}
+
+/// A new empty folder in the temporary directory of the user
+pub fn temp_dir(what: &str) -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    base.join(format!("fili-branch-{what}-{}-{nanos}", std::process::id()))
+}
+
+/// A repository for the sidebar: path, name, current and default branch, whether it is dirty, the unmerged branches
+pub fn summary(repo: &Path) -> Value {
+    let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let default = default_branch(repo);
+    let branches = default.as_deref().map(|d| unmerged_with(repo, d, false)).unwrap_or_default();
+    json!({
+        "path": repo.display().to_string(),
+        "name": name,
+        "default": default,
+        "current": current_branch(repo),
+        "dirty": dirty(repo),
+        "unmerged": branches.len(),
+        "github": github_slug(repo),
+    })
+}
+
+/// The branches of a repository, with what is known of their merge and tests
+pub fn detail(repo: &Path) -> Value {
+    let default = default_branch(repo);
+    let slug = github_slug(repo);
+    let mut s = summary(repo);
+    let Some(d) = default else {
+        s["branches"] = json!([]);
+        return s;
+    };
+    let tests = crate::checks::detect(repo);
+    let branches: Vec<Value> = unmerged(repo, &d)
+        .into_iter()
+        .map(|b| {
+            let conflict = conflicts(repo, &d, &b.name).err();
+            let blocker = merge_blocker(repo, &d, &b.name);
+            let check = crate::checks::status(repo, slug.as_deref(), &b.sha, b.pushed);
+            json!({
+                "name": b.name,
+                "remote_only": b.remote_only,
+                "sha": b.sha,
+                "short": b.sha.chars().take(8).collect::<String>(),
+                "ahead": b.ahead,
+                "behind": b.behind,
+                "subject": b.subject,
+                "author": b.author,
+                "time": b.time,
+                "current": b.current,
+                "pushed": b.pushed,
+                "conflict": conflict.is_some(),
+                "conflict_files": conflict.unwrap_or_default(),
+                "can_merge": blocker.is_none(),
+                "blocker": blocker,
+                "check": check,
+            })
+        })
+        .collect();
+    s["branches"] = json!(branches);
+    s["test_command"] = json!(tests);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        fs::write(dir.join(file), text).unwrap();
+    }
+
+    fn repo(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", "one\n");
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-q", "-m", "first"]);
+        dir
+    }
+
+    #[test]
+    fn lists_only_the_unmerged_branches() {
+        let r = repo("list");
+        sh(&r, &["switch", "-q", "-c", "merged"]);
+        sh(&r, &["switch", "-q", "main"]);
+        sh(&r, &["switch", "-q", "-c", "feature"]);
+        write(&r, "b.txt", "b\n");
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "add b"]);
+        sh(&r, &["switch", "-q", "main"]);
+        assert_eq!(default_branch(&r).as_deref(), Some("main"));
+        let list = unmerged(&r, "main");
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].name.as_str(), list[0].ahead, list[0].behind, list[0].subject.as_str()), ("feature", 1, 0, "add b"));
+        assert!(conflicts(&r, "main", "feature").is_ok());
+        let _ = fs::remove_dir_all(r);
+    }
+
+    #[test]
+    fn detects_a_conflict_and_refuses_it() {
+        let r = repo("conflict");
+        sh(&r, &["switch", "-q", "-c", "feature"]);
+        write(&r, "a.txt", "feature\n");
+        sh(&r, &["commit", "-q", "-am", "feature edit"]);
+        sh(&r, &["switch", "-q", "main"]);
+        write(&r, "a.txt", "main\n");
+        sh(&r, &["commit", "-q", "-am", "main edit"]);
+        assert_eq!(conflicts(&r, "main", "feature"), Err(vec!["a.txt".to_string()]));
+        assert!(merge(&r, "main", "feature").unwrap_err().contains("conflict"));
+        let _ = fs::remove_dir_all(r);
+    }
+
+    // The default branch is not the one checked out: the merge happens elsewhere and the checkout is left alone
+    #[test]
+    fn merges_without_touching_the_checkout() {
+        let r = repo("merge");
+        sh(&r, &["switch", "-q", "-c", "feature"]);
+        write(&r, "b.txt", "b\n");
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "add b"]);
+        sh(&r, &["switch", "-q", "-c", "work"]);
+        write(&r, "wip.txt", "unsaved work\n");
+        let m = merge(&r, "main", "feature").unwrap();
+        assert_ne!(m.before, m.after);
+        assert_eq!(current_branch(&r).as_deref(), Some("work"));
+        assert!(r.join("wip.txt").exists());
+        assert!(out(&r, &["show", "main:b.txt"]).is_some());
+        assert!(unmerged(&r, "main").iter().all(|b| b.name != "feature"));
+        undo_merge(&r, "main", &m.before, &m.after).unwrap();
+        assert_eq!(out(&r, &["rev-parse", "main"]).unwrap(), m.before);
+        assert!(git(&r, &["worktree", "list"]).1.lines().count() == 1);
+        let _ = fs::remove_dir_all(r);
+    }
+
+    #[test]
+    fn merges_in_place_when_the_default_is_checked_out_and_clean() {
+        let r = repo("inplace");
+        sh(&r, &["switch", "-q", "-c", "feature"]);
+        write(&r, "b.txt", "b\n");
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "add b"]);
+        sh(&r, &["switch", "-q", "main"]);
+        write(&r, "dirty.txt", "x\n");
+        assert!(merge_blocker(&r, "main", "feature").unwrap().contains("uncommitted"));
+        fs::remove_file(r.join("dirty.txt")).unwrap();
+        assert!(merge(&r, "main", "feature").is_ok());
+        assert!(r.join("b.txt").exists());
+        let _ = fs::remove_dir_all(r);
+    }
+
+    #[test]
+    fn finds_repositories_and_skips_dependencies() {
+        let root = temp_dir("find");
+        for p in ["one", "group/two", "node_modules/dep", ".hidden/x"] {
+            fs::create_dir_all(root.join(p).join(".git")).unwrap();
+        }
+        let found = discover(std::slice::from_ref(&root), 3);
+        let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&root).unwrap().display().to_string()).collect();
+        assert_eq!(names, vec!["group/two", "one"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn github_slugs() {
+        let r = repo("slug");
+        sh(&r, &["remote", "add", "origin", "git@github.com:filigrane-os/fili-cal.git"]);
+        assert_eq!(github_slug(&r).as_deref(), Some("filigrane-os/fili-cal"));
+        sh(&r, &["remote", "set-url", "origin", "https://github.com/a/b"]);
+        assert_eq!(github_slug(&r).as_deref(), Some("a/b"));
+        let _ = fs::remove_dir_all(r);
+    }
+}

@@ -1,0 +1,123 @@
+{
+  "v": 1,
+  "app_id": "fili-branch",
+  "name": "Aiguillage",
+  "program": "fili-branch",
+  "ctl": "fili-branch ctl --pid %pid",
+  "commands": [
+    {
+      "verb": "action",
+      "args": "NAME [ARG]",
+      "summary": "Run a command of the window (the same names as its menu)",
+      "reads": false
+    },
+    {
+      "verb": "state",
+      "summary": "JSON of the state of the window",
+      "reads": true
+    },
+    {
+      "verb": "actions",
+      "summary": "JSON list of the action names",
+      "reads": true
+    }
+  ],
+  "actions": [
+    {
+      "name": "about",
+      "label": "About Aiguillage"
+    },
+    {
+      "name": "refresh",
+      "label": "Refresh",
+      "keys": "Ctrl+R"
+    },
+    {
+      "name": "open"
+    },
+    {
+      "name": "select"
+    },
+    {
+      "name": "next-branch",
+      "label": "Next Branch",
+      "keys": "Down"
+    },
+    {
+      "name": "previous-branch",
+      "label": "Previous Branch",
+      "keys": "Up"
+    },
+    {
+      "name": "next-repository",
+      "label": "Next Project",
+      "keys": "Alt+Down"
+    },
+    {
+      "name": "previous-repository",
+      "label": "Previous Project",
+      "keys": "Alt+Up"
+    },
+    {
+      "name": "merge",
+      "label": "Merge into the Default Branch…",
+      "keys": "Return"
+    },
+    {
+      "name": "run-tests",
+      "label": "Run Tests",
+      "keys": "T"
+    },
+    {
+      "name": "undo",
+      "label": "Undo Last Merge",
+      "keys": "Ctrl+Z"
+    },
+    {
+      "name": "copy-branch",
+      "label": "Copy Branch Name",
+      "keys": "Ctrl+C"
+    },
+    {
+      "name": "open-folder",
+      "label": "Open Folder"
+    },
+    {
+      "name": "settings",
+      "label": "Settings…"
+    },
+    {
+      "name": "toggle-header",
+      "label": "Show Header"
+    },
+    {
+      "name": "toggle-footer",
+      "label": "Show Status Bar"
+    },
+    {
+      "name": "attention"
+    },
+    {
+      "name": "attention-clear"
+    },
+    {
+      "name": "debug",
+      "label": "Debug Logs",
+      "keys": "Ctrl+Shift+L"
+    },
+    {
+      "name": "toggle-window-buttons",
+      "label": "Show Window Buttons"
+    },
+    {
+      "name": "window-actions",
+      "label": "Window Actions…",
+      "keys": "Ctrl+Shift+W"
+    },
+    {
+      "name": "close",
+      "label": "Close Window",
+      "keys": "Ctrl+W"
+    }
+  ]
+}

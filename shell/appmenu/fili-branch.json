@@ -1,0 +1,125 @@
+{
+ "name": "Aiguillage",
+ "app": [
+  {
+   "label": "About Aiguillage",
+   "exec": "fili-branch ctl --pid %pid action about"
+  },
+  {
+   "label": "Settings…",
+   "exec": "fili-branch ctl --pid %pid action settings"
+  }
+ ],
+ "window": [
+  {
+   "label": "Window Actions…",
+   "exec": "fili-branch ctl --pid %pid action window-actions",
+   "keys": "Ctrl+Shift+W"
+  },
+  {
+   "label": "Show Window Buttons",
+   "exec": "fili-branch ctl --pid %pid action toggle-window-buttons"
+  },
+  {
+   "label": "Show Header",
+   "exec": "fili-branch ctl --pid %pid action toggle-header"
+  },
+  {
+   "label": "Show Status Bar",
+   "exec": "fili-branch ctl --pid %pid action toggle-footer"
+  }
+ ],
+ "menus": [
+  {
+   "label": "File",
+   "children": [
+    {
+     "label": "Open Folder",
+     "exec": "fili-branch ctl --pid %pid action open-folder"
+    },
+    {
+     "label": "Copy Branch Name",
+     "exec": "fili-branch ctl --pid %pid action copy-branch",
+     "keys": "Ctrl+C"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Close Window",
+     "exec": "fili-branch ctl --pid %pid action close",
+     "keys": "Ctrl+W"
+    }
+   ]
+  },
+  {
+   "label": "Edit",
+   "children": [
+    {
+     "label": "Undo Last Merge",
+     "exec": "fili-branch ctl --pid %pid action undo",
+     "keys": "Ctrl+Z"
+    }
+   ]
+  },
+  {
+   "label": "Branch",
+   "children": [
+    {
+     "label": "Merge into the Default Branch…",
+     "exec": "fili-branch ctl --pid %pid action merge",
+     "keys": "Return"
+    },
+    {
+     "label": "Run Tests",
+     "exec": "fili-branch ctl --pid %pid action run-tests",
+     "keys": "T"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Next Branch",
+     "exec": "fili-branch ctl --pid %pid action next-branch",
+     "keys": "Down"
+    },
+    {
+     "label": "Previous Branch",
+     "exec": "fili-branch ctl --pid %pid action previous-branch",
+     "keys": "Up"
+    }
+   ]
+  },
+  {
+   "label": "View",
+   "children": [
+    {
+     "label": "Refresh",
+     "exec": "fili-branch ctl --pid %pid action refresh",
+     "keys": "Ctrl+R"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Next Project",
+     "exec": "fili-branch ctl --pid %pid action next-repository",
+     "keys": "Alt+Down"
+    },
+    {
+     "label": "Previous Project",
+     "exec": "fili-branch ctl --pid %pid action previous-repository",
+     "keys": "Alt+Up"
+    },
+    {
+     "sep": true
+    },
+    {
+     "label": "Debug Logs",
+     "exec": "fili-branch ctl --pid %pid action debug",
+     "keys": "Ctrl+Shift+L"
+    }
+   ]
+  }
+ ]
+}
