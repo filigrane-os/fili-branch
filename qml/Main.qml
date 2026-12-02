@@ -49,8 +49,12 @@ ApplicationWindow {
     onActiveChanged: if (active) { attentionText = ""; refresh(); }
     readonly property bool headerShown: showHeader
     readonly property bool footerShown: showFooter || br.message !== "" || attending
-    readonly property bool typing: confirm.visible
-    readonly property var branches: detail.path === repoPath && detail.branches ? detail.branches : []
+    readonly property bool typing: confirm.visible || deleteDialog.visible
+    readonly property var allBranches: detail.path === repoPath && detail.branches ? detail.branches : []
+    // Branches whose pull request is over (merged or closed, the branch has not moved since) can be hidden: they wait for nothing
+    property bool hideFinished: Fili.uiState("hideFinished") !== "false"
+    readonly property int finishedCount: allBranches.filter(b => b.finished).length
+    readonly property var branches: hideFinished ? allBranches.filter(b => !b.finished) : allBranches
     readonly property var selected: branches.find(b => b.name === selectedName) || null
     readonly property string defaultBranch: detail.default || ""
     readonly property bool hasTests: !!detail.test_command
@@ -70,6 +74,11 @@ ApplicationWindow {
             return;
         pending = b;
         confirm.begin();
+    }
+    function askDelete(b) {
+        if (!b || b.protected)
+            return;
+        deleteDialog.begin(b);
     }
     function stepBranch(n) {
         if (branches.length === 0)
@@ -153,6 +162,8 @@ ApplicationWindow {
         "next-repository": { on: () => !win.typing, run: () => win.stepRepo(1) },
         "previous-repository": { on: () => !win.typing, run: () => win.stepRepo(-1) },
         "merge": { on: () => !win.typing && win.selected !== null && win.selected.can_merge, run: () => win.askMerge(win.selected) },
+        "delete-branch": { on: () => !win.typing && win.selected !== null && !win.selected.protected, run: () => win.askDelete(win.selected) },
+        "toggle-finished": { on: () => true, run: () => { win.hideFinished = !win.hideFinished; Fili.setUiState("hideFinished", win.hideFinished ? "true" : "false"); } },
         "run-tests": { on: () => !win.typing && win.selected !== null && win.hasTests, run: () => br.runTests(win.repoPath, win.selected.name) },
         "undo": { on: () => !win.typing && br.lastMerge() !== "", run: () => br.undoMerge() },
         "copy-branch": { on: () => win.selected !== null, run: () => Fili.copyText(win.selected.name) },
@@ -205,6 +216,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Down"; enabled: !win.typing; onActivated: win.runAction("next-repository") }
     Shortcut { sequence: "Alt+Up"; enabled: !win.typing; onActivated: win.runAction("previous-repository") }
     Shortcut { sequence: "Return"; enabled: !win.typing && !win.aboutOpen; onActivated: win.runAction("merge") }
+    Shortcut { sequence: "Delete"; enabled: !win.typing; onActivated: win.runAction("delete-branch") }
     Shortcut { sequence: "T"; enabled: !win.typing; onActivated: win.runAction("run-tests") }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing; onActivated: win.runAction("undo") }
     Shortcut { sequence: "Ctrl+C"; enabled: !win.typing; onActivated: win.runAction("copy-branch") }
@@ -352,6 +364,13 @@ ApplicationWindow {
                         color: FiliTheme.textSecondary
                     }
                 }
+                FiliCheckBox {
+                    visible: win.finishedCount > 0
+                    anchors { right: parent.right; rightMargin: FiliTheme.margin; bottom: parent.bottom; bottomMargin: FiliTheme.space2 }
+                    checked: win.hideFinished
+                    label: Fili.tr("Hide branches whose PR is over (%1)").replace("%1", win.finishedCount)
+                    onToggled: win.runAction("toggle-finished")
+                }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: FiliTheme.borderWidth; color: FiliTheme.divider }
             }
             ListView {
@@ -370,6 +389,7 @@ ApplicationWindow {
                     selected: modelData.name === win.selectedName
                     onPicked: win.selectedName = modelData.name
                     onMergeRequested: { win.selectedName = modelData.name; win.askMerge(modelData); }
+                    onDeleteRequested: { win.selectedName = modelData.name; win.askDelete(modelData); }
                     onTestsRequested: { win.selectedName = modelData.name; br.runTests(win.repoPath, modelData.name); }
                 }
             }
@@ -381,7 +401,7 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 visible: win.branches.length === 0
-                text: win.repoPath === "" ? Fili.tr("Choose a project") : win.detail.path !== win.repoPath ? "" : Fili.tr("Everything is merged into %1").replace("%1", win.defaultBranch)
+                text: win.repoPath === "" ? Fili.tr("Choose a project") : win.detail.path !== win.repoPath ? "" : (win.finishedCount > 0 && win.hideFinished ? Fili.tr("Nothing waits: the other branches have a finished PR") : Fili.tr("Everything is merged into %1").replace("%1", win.defaultBranch))
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeTitle
                 color: FiliTheme.muted
@@ -532,6 +552,49 @@ ApplicationWindow {
                 font.pixelSize: FiliTheme.size
                 font.weight: FiliTheme.weightAccent
                 color: confirm.tests === "fail" ? FiliTheme.danger : FiliTheme.warning
+            }
+        }
+
+        // ---- Branch deletion ----------------------------------------------------------------------------------------------
+        FiliDialog {
+            id: deleteDialog
+            property var b: null
+            property bool local: true
+            property bool remote: false
+            readonly property bool hasLocal: b !== null && !b.remote_only
+            readonly property bool hasRemote: b !== null && b.has_remote
+            function begin(branch) {
+                b = branch;
+                local = !branch.remote_only;
+                // a finished pull request: the branch is of no use on the remote either
+                remote = branch.remote_only || branch.finished;
+                open();
+            }
+            title: b ? Fili.tr("Delete %1?").replace("%1", b.name) : ""
+            confirmLabel: Fili.tr("Delete")
+            confirmEnabled: (local && hasLocal) || remote
+            cardWidth: 480
+            onAccepted: if (b) br.deleteBranch(win.repoPath, b.name, local && hasLocal, remote)
+            FiliCheckBox {
+                visible: deleteDialog.hasLocal
+                checked: deleteDialog.local
+                label: Fili.tr("The branch on this machine")
+                onToggled: deleteDialog.local = !deleteDialog.local
+            }
+            FiliCheckBox {
+                visible: deleteDialog.hasRemote
+                checked: deleteDialog.remote
+                label: Fili.tr("The branch on origin (the server)")
+                onToggled: deleteDialog.remote = !deleteDialog.remote
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: deleteDialog.b && deleteDialog.b.finished ? Fili.tr("Its pull request is over and the branch has not changed since. Undo brings it back.") : Fili.tr("This branch is not merged: its commits would be lost. Undo brings it back.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.size
+                font.weight: deleteDialog.b && deleteDialog.b.finished ? Font.Normal : FiliTheme.weightAccent
+                color: deleteDialog.b && deleteDialog.b.finished ? FiliTheme.textSecondary : FiliTheme.warning
             }
         }
 

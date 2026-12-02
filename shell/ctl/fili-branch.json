@@ -64,13 +64,22 @@
       "keys": "Return"
     },
     {
+      "name": "delete-branch",
+      "label": "Delete Branch…",
+      "keys": "Delete"
+    },
+    {
+      "name": "toggle-finished",
+      "label": "Hide Branches with a Finished PR"
+    },
+    {
       "name": "run-tests",
       "label": "Run Tests",
       "keys": "T"
     },
     {
       "name": "undo",
-      "label": "Undo Last Merge",
+      "label": "Undo Last Change",
       "keys": "Ctrl+Z"
     },
     {

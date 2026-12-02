@@ -362,6 +362,75 @@ pub fn undo_merge(repo: &Path, default: &str, before: &str, after: &str) -> Resu
     if ok { Ok(()) } else { Err(err) }
 }
 
+/// What a deletion removed, to put it back: the commit the branch pointed to, and where it was deleted
+#[derive(Debug)]
+pub struct Deleted {
+    pub name: String,
+    pub sha: String,
+    pub local: bool,
+    pub remote: bool,
+}
+
+/// The branches that are never deleted from here: the default branch and the usual trunks
+fn protected(repo: &Path, default: &str, name: &str) -> bool {
+    name == default || ["main", "master", "develop"].contains(&name) || current_branch(repo).as_deref() == Some(name)
+}
+
+/// Deletes a branch locally (`git branch -D`: the commits stay reachable by the reflog and by `restore_branch`) and/or on `origin`
+/// (`git push origin --delete`). `name` may be `origin/x` for a branch that exists only on the remote.
+pub fn delete_branch(repo: &Path, default: &str, name: &str, local: bool, remote: bool) -> Result<Deleted, String> {
+    let short = name.strip_prefix("origin/").unwrap_or(name);
+    let only_remote = name.starts_with("origin/");
+    let (local, remote) = (local && !only_remote, remote || only_remote);
+    if !local && !remote {
+        return Err("nothing to delete".into());
+    }
+    if protected(repo, default, short) {
+        return Err(format!("{short} is a trunk or the branch you are on: not deleted"));
+    }
+    let sha_ref = if only_remote { format!("refs/remotes/origin/{short}") } else { format!("refs/heads/{short}") };
+    let sha = out(repo, &["rev-parse", "--verify", &sha_ref]).ok_or_else(|| format!("no branch {name}"))?;
+    if local {
+        if let Some(at) = checked_out_at(repo, short) {
+            return Err(format!("{short} is checked out in {}", at.display()));
+        }
+        let (ok, _, err) = git(repo, &["branch", "-D", short]);
+        if !ok {
+            return Err(err);
+        }
+    }
+    if remote {
+        let (ok, _, err) = git(repo, &["push", "--quiet", "origin", "--delete", short]);
+        if !ok {
+            // the local deletion is put back: the user asked for both or nothing
+            if local {
+                let _ = git(repo, &["branch", short, &sha]);
+            }
+            return Err(if err.is_empty() { "the remote refused the deletion".into() } else { err });
+        }
+        let _ = git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{short}")]);
+    }
+    Ok(Deleted { name: short.to_string(), sha, local, remote })
+}
+
+/// Puts back what `delete_branch` removed
+pub fn restore_branch(repo: &Path, name: &str, sha: &str, local: bool, remote: bool) -> Result<(), String> {
+    if local {
+        let (ok, _, err) = git(repo, &["branch", name, sha]);
+        if !ok {
+            return Err(err);
+        }
+    }
+    if remote {
+        let (ok, _, err) = git(repo, &["push", "--quiet", "origin", &format!("{sha}:refs/heads/{name}")]);
+        if !ok {
+            return Err(err);
+        }
+        let _ = git(repo, &["fetch", "--quiet", "origin", name]);
+    }
+    Ok(())
+}
+
 /// A new empty folder in the temporary directory of the user
 pub fn temp_dir(what: &str) -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -373,7 +442,11 @@ pub fn temp_dir(what: &str) -> PathBuf {
 pub fn summary(repo: &Path) -> Value {
     let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let default = default_branch(repo);
-    let branches = default.as_deref().map(|d| unmerged_with(repo, d, false)).unwrap_or_default();
+    let slug = github_slug(repo);
+    let all = default.as_deref().map(|d| unmerged_with(repo, d, false)).unwrap_or_default();
+    // the branches whose pull request is over are not "waiting": counted apart (known once GitHub has been asked)
+    let finished = all.iter().filter(|b| crate::checks::finished(&crate::checks::pr_of(slug.as_deref(), &b.name), &b.sha)).count();
+    let branches = &all[..all.len() - finished.min(all.len())];
     json!({
         "path": repo.display().to_string(),
         "name": name,
@@ -381,7 +454,8 @@ pub fn summary(repo: &Path) -> Value {
         "current": current_branch(repo),
         "dirty": dirty(repo),
         "unmerged": branches.len(),
-        "github": github_slug(repo),
+        "finished": finished,
+        "github": slug,
     })
 }
 
@@ -401,6 +475,8 @@ pub fn detail(repo: &Path) -> Value {
             let conflict = conflicts(repo, &d, &b.name).err();
             let blocker = merge_blocker(repo, &d, &b.name);
             let check = crate::checks::status(repo, slug.as_deref(), &b.sha, b.pushed);
+            let pr = crate::checks::pr_of(slug.as_deref(), &b.name);
+            let finished = crate::checks::finished(&pr, &b.sha);
             json!({
                 "name": b.name,
                 "remote_only": b.remote_only,
@@ -413,11 +489,15 @@ pub fn detail(repo: &Path) -> Value {
                 "time": b.time,
                 "current": b.current,
                 "pushed": b.pushed,
+                "has_remote": b.remote_only || exists(repo, &format!("refs/remotes/origin/{}", b.name)),
                 "conflict": conflict.is_some(),
                 "conflict_files": conflict.unwrap_or_default(),
                 "can_merge": blocker.is_none(),
                 "blocker": blocker,
                 "check": check,
+                "pr": pr,
+                "finished": finished,
+                "protected": protected(repo, &d, b.name.strip_prefix("origin/").unwrap_or(&b.name)),
             })
         })
         .collect();
@@ -570,6 +650,28 @@ mod tests {
         // main now has what the remote had, plus the merge
         assert!(local.join("d.txt").exists() || out(&local, &["show", "main:d.txt"]).is_some());
         assert!(out(&local, &["show", "main:o.txt"]).is_some());
+        let _ = fs::remove_dir_all(remote);
+        let _ = fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn deletes_and_restores_a_branch_but_never_a_trunk() {
+        let remote = repo("delremote");
+        let local = temp_dir("delclone");
+        assert!(Command::new("git").args(["clone", "-q"]).arg(&remote).arg(&local).status().unwrap().success());
+        sh(&local, &["switch", "-q", "-c", "old"]);
+        write(&local, "o.txt", "o\n");
+        sh(&local, &["add", "."]);
+        sh(&local, &["commit", "-q", "-m", "old"]);
+        sh(&local, &["push", "-q", "origin", "old"]);
+        sh(&local, &["switch", "-q", "main"]);
+        // the remote is a non-bare repository with main checked out: pushing a delete of `old` is fine
+        let d = delete_branch(&local, "main", "old", true, true).unwrap();
+        assert!(!exists(&local, "refs/heads/old") && !exists(&remote, "refs/heads/old"));
+        restore_branch(&local, &d.name, &d.sha, d.local, d.remote).unwrap();
+        assert!(exists(&local, "refs/heads/old") && exists(&remote, "refs/heads/old"));
+        assert!(delete_branch(&local, "main", "main", true, true).is_err());
+        assert!(delete_branch(&local, "main", "old", false, false).is_err());
         let _ = fs::remove_dir_all(remote);
         let _ = fs::remove_dir_all(local);
     }

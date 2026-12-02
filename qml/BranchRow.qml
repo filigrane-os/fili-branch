@@ -13,6 +13,7 @@ Item {
     signal picked()
     signal mergeRequested()
     signal testsRequested()
+    signal deleteRequested()
 
     readonly property string check: branch.check ? branch.check.state : "none"
     readonly property color passColor: "#4caf72"
@@ -27,8 +28,13 @@ Item {
         return Math.round(s / 86400 / 30) + " " + Fili.tr("mo");
     }
 
+    // The pull request of the branch: Merged / Closed / Open, with its number
+    readonly property string prState: branch.pr && branch.pr.state ? branch.pr.state : ""
+    readonly property string prText: prState === "MERGED" ? Fili.tr("PR #%1 merged").replace("%1", branch.pr.number) : prState === "CLOSED" ? Fili.tr("PR #%1 closed").replace("%1", branch.pr.number) : prState === "OPEN" ? Fili.tr("PR #%1 open").replace("%1", branch.pr.number) : ""
+
     width: parent ? parent.width : 0
     height: 64
+    opacity: branch.finished ? 0.7 : 1
     Rectangle {
         anchors { fill: parent; leftMargin: FiliTheme.space2; rightMargin: FiliTheme.space2; topMargin: 1; bottomMargin: 1 }
         radius: FiliTheme.radiusControl
@@ -101,6 +107,14 @@ Item {
                 color: FiliTheme.warning
             }
             Text {
+                visible: row.prText !== ""
+                text: row.prText + (row.branch.finished || row.prState === "OPEN" ? "" : "  (" + Fili.tr("new commits since") + ")")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                font.weight: FiliTheme.weightAccent
+                color: row.prState === "MERGED" ? row.passColor : row.prState === "OPEN" ? FiliTheme.accentColor : FiliTheme.muted
+            }
+            Text {
                 visible: row.branch.remote_only
                 text: Fili.tr("Only on the remote")
                 font.family: FiliTheme.font
@@ -113,6 +127,14 @@ Item {
         id: actions
         anchors { right: parent.right; rightMargin: FiliTheme.space4; verticalCenter: parent.verticalCenter }
         spacing: FiliTheme.space2
+        FiliIconButton {
+            visible: !row.branch.protected
+            anchors.verticalCenter: parent.verticalCenter
+            name: "trash-2"
+            tip: Fili.tr("Delete branch…")
+            hint: "Delete"
+            onClicked: row.deleteRequested()
+        }
         FiliButton {
             visible: row.hasTests && row.check !== "running"
             anchors.verticalCenter: parent.verticalCenter

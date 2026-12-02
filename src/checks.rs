@@ -141,6 +141,49 @@ pub fn fetch_ci(slug: &str, sha: &str) {
     store(&format!("ci|{sha}"), entry);
 }
 
+/// Asks GitHub for the pull requests of a repository (the last 100, all states) and keeps `{branch: {state, number, oid}}`
+pub fn fetch_prs(slug: &str) {
+    let o = Command::new("gh")
+        .args(["pr", "list", "-R", slug, "--state", "all", "--limit", "100", "--json", "headRefName,headRefOid,state,number"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let entry = match o {
+        Ok(o) if o.status.success() => {
+            let list: Vec<Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
+            let mut map = Map::new();
+            // the newest pull request of a branch name comes first and wins
+            for pr in list {
+                let name = pr["headRefName"].as_str().unwrap_or("").to_string();
+                if !name.is_empty() && !map.contains_key(&name) {
+                    map.insert(name, json!({ "state": pr["state"], "number": pr["number"], "oid": pr["headRefOid"] }));
+                }
+            }
+            json!({ "at": now(), "map": map, "ok": true })
+        }
+        _ => json!({ "at": now(), "map": {}, "ok": false }),
+    };
+    store(&format!("prs|{slug}"), entry);
+}
+
+/// Whether the pull requests of a repository should be asked again (never, or older than `ttl` seconds)
+pub fn prs_stale(slug: Option<&str>, ttl: u64) -> bool {
+    let Some(slug) = slug else { return false };
+    read_all().get(&format!("prs|{slug}")).is_none_or(|e| now().saturating_sub(e["at"].as_u64().unwrap_or(0)) > ttl)
+}
+
+/// The pull request of a branch (`origin/` stripped) as kept: `{state, number, oid}`, null when unknown
+pub fn pr_of(slug: Option<&str>, branch: &str) -> Value {
+    let Some(slug) = slug else { return Value::Null };
+    let name = branch.strip_prefix("origin/").unwrap_or(branch);
+    read_all().get(&format!("prs|{slug}")).and_then(|e| e["map"].get(name)).cloned().unwrap_or(Value::Null)
+}
+
+/// The pull request is over (merged or closed) and the branch has not moved since: nothing is waiting on it any more
+pub fn finished(pr: &Value, sha: &str) -> bool {
+    matches!(pr["state"].as_str(), Some("MERGED" | "CLOSED")) && pr["oid"].as_str() == Some(sha)
+}
+
 /// The state of a list of `status:conclusion` lines (one per check run) and a sentence about it
 pub fn verdict(lines: &str) -> (&'static str, String) {
     let runs: Vec<(&str, &str)> = lines.lines().filter_map(|l| l.split_once(':')).collect();
@@ -239,6 +282,15 @@ mod tests {
         assert_eq!(verdict("completed:success\nin_progress:").0, "pending");
         assert_eq!(verdict("completed:failure\nin_progress:").0, "fail");
         assert_eq!(verdict("completed:success\ncompleted:cancelled").0, "fail");
+    }
+
+    #[test]
+    fn a_finished_pull_request_needs_the_same_commit() {
+        let merged = json!({ "state": "MERGED", "oid": "abc" });
+        assert!(finished(&merged, "abc"));
+        assert!(!finished(&merged, "def"), "commits were added after the merge");
+        assert!(!finished(&json!({ "state": "OPEN", "oid": "abc" }), "abc"));
+        assert!(!finished(&Value::Null, "abc"));
     }
 
     #[test]

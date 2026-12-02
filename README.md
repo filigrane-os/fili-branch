@@ -5,6 +5,8 @@ The git projects of the machine in one window: a sidebar of repositories (those 
 - how far it is (`+3 −1`: commits ahead and behind) and its last commit;
 - whether merging it **would conflict** (`git merge-tree`, nothing is written to your working tree);
 - what is known of its **tests**: the checks of GitHub for a pushed branch (`gh`, optional), or the test command of the repository run here on demand in a temporary worktree (`make check`, `make test` or `cargo test`; `.git/fili-branch-test` overrides it, `none` turns it off);
+- the state of its **pull request** (`gh`, optional: merged, closed, open): branches whose PR is over and that have not moved since are hidden by default and no longer counted in the sidebar;
+- a **trash** button: deletes the branch here and/or on origin (never a trunk, nor the branch you are on); Undo recreates it at its commit;
 - a **Merge** button: a `--no-ff` merge into the default branch. It is done in a temporary worktree when that branch is not the one you are on, so your checkout and its uncommitted work stay as they are. Nothing is ever pushed, and **Undo** puts the branch back (only if nothing was committed on it since).
 
 Settings, optional: `~/.config/filigrane/fili-branch.toml`

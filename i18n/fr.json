@@ -93,5 +93,19 @@
  "you are on %1": "vous êtes sur %1",
  "This repository has no test command (make check, make test, cargo test)": "Ce dépôt n'a pas de commande de tests (make check, make test, cargo test)",
  "The git projects of this machine, and what is not merged yet": "Les projets git de cette machine, et ce qui n'est pas encore mergé",
- "Into": "Dans"
+ "Into": "Dans",
+ "PR #%1 merged": "PR n°%1 mergée",
+ "PR #%1 closed": "PR n°%1 fermée",
+ "PR #%1 open": "PR n°%1 ouverte",
+ "new commits since": "nouveaux commits depuis",
+ "Delete branch…": "Supprimer la branche…",
+ "Hide branches whose PR is over (%1)": "Masquer les branches dont la PR est terminée (%1)",
+ "Nothing waits: the other branches have a finished PR": "Rien n'attend : les autres branches ont une PR terminée",
+ "Delete %1?": "Supprimer %1 ?",
+ "Delete": "Supprimer",
+ "The branch on this machine": "La branche sur cette machine",
+ "The branch on origin (the server)": "La branche sur origin (le serveur)",
+ "Its pull request is over and the branch has not changed since. Undo brings it back.": "Sa pull request est terminée et la branche n'a pas bougé depuis. Annuler la remet.",
+ "This branch is not merged: its commits would be lost. Undo brings it back.": "Cette branche n'est pas mergée : ses commits seraient perdus. Annuler la remet.",
+ "%1 deleted": "%1 supprimée"
 }

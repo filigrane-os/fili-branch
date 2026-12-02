@@ -135,6 +135,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "mergeBlocker"]
         fn merge_blocker(self: &Branch, path: &QString, branch: &QString, target: &QString) -> QString;
+        // Deletes a branch here and/or on origin; Undo brings it back
+        #[qinvokable]
+        #[cxx_name = "deleteBranch"]
+        fn delete_branch(self: Pin<&mut Branch>, path: &QString, branch: &QString, local: bool, remote: bool);
         // Runs the tests of a branch here
         #[qinvokable]
         #[cxx_name = "runTests"]
@@ -470,14 +474,28 @@ impl qobject::Branch {
         let qt = self.qt_thread();
         self.as_mut().set_busy(true);
         std::thread::spawn(move || {
-            let json = serde_json::Value::Array(cli::scan()).to_string();
-            let _ = qt.queue(move |mut b| {
-                if b.repos.to_string() != json {
-                    b.as_mut().rust_mut().repos = QString::from(&json);
+            let show = |qt: &cxx_qt::CxxQtThread<qobject::Branch>, repos: Vec<serde_json::Value>| {
+                let json = serde_json::Value::Array(repos).to_string();
+                let _ = qt.queue(move |mut b| {
+                    if b.repos.to_string() != json {
+                        b.as_mut().rust_mut().repos = QString::from(&json);
+                    }
+                    b.as_mut().rust_mut().busy = false;
+                    b.as_mut().changed();
+                });
+            };
+            let repos = cli::scan();
+            show(&qt, repos.clone());
+            // The pull requests of the GitHub repositories that have branches waiting (every ten minutes at most): the branches whose
+            // pull request is over stop counting, so a second answer follows
+            let slugs: Vec<String> = repos.iter().filter(|r| r["unmerged"].as_u64().unwrap_or(0) + r["finished"].as_u64().unwrap_or(0) > 0).filter_map(|r| r["github"].as_str()).filter(|s| checks::prs_stale(Some(s), 600)).map(String::from).collect();
+            if !slugs.is_empty() {
+                let handles: Vec<_> = slugs.into_iter().map(|s| std::thread::spawn(move || checks::fetch_prs(&s))).collect();
+                for h in handles {
+                    let _ = h.join();
                 }
-                b.as_mut().rust_mut().busy = false;
-                b.as_mut().changed();
-            });
+                show(&qt, cli::scan());
+            }
         });
     }
 
@@ -507,6 +525,10 @@ impl qobject::Branch {
             show(&qt, path.clone(), d.to_string());
             // The checks of GitHub for the branches that are pushed: asked after the first answer, they take a second each
             let slug = git::github_slug(&repo);
+            if let Some(slug) = slug.as_deref().filter(|s| checks::prs_stale(Some(s), 300)) {
+                checks::fetch_prs(slug);
+                show(&qt, path.clone(), git::detail(&repo).to_string());
+            }
             let stale: Vec<String> = d["branches"].as_array().into_iter().flatten().filter(|b| checks::ci_stale(slug.as_deref(), b["sha"].as_str().unwrap_or(""), b["pushed"] == true)).filter_map(|b| b["sha"].as_str().map(String::from)).collect();
             if let (Some(slug), false) = (slug, stale.is_empty()) {
                 for sha in &stale {
@@ -536,6 +558,28 @@ impl qobject::Branch {
                 b.as_mut().rust_mut().busy = false;
                 match result {
                     Ok(default) => b.as_mut().say(i18n::trf("%1 merged into %2 (nothing was pushed)", &[&branch, &default]), false),
+                    Err(e) => b.as_mut().say(e, true),
+                }
+                b.as_mut().scan();
+                b.reload();
+            });
+        });
+    }
+
+    pub fn delete_branch(mut self: Pin<&mut Self>, path: &QString, branch: &QString, local: bool, remote: bool) {
+        let (path, branch) = (path.to_string(), branch.to_string());
+        let qt = self.qt_thread();
+        self.as_mut().set_busy(true);
+        std::thread::spawn(move || {
+            let repo = std::path::PathBuf::from(&path);
+            let result = match git::default_branch(&repo) {
+                None => Err("no default branch".to_string()),
+                Some(default) => git::delete_branch(&repo, &default, &branch, local, remote).inspect(|d| journal::record_delete(&path, d)),
+            };
+            let _ = qt.queue(move |mut b| {
+                b.as_mut().rust_mut().busy = false;
+                match result {
+                    Ok(d) => b.as_mut().say(i18n::trf("%1 deleted", &[&d.name]), false),
                     Err(e) => b.as_mut().say(e, true),
                 }
                 b.as_mut().scan();
