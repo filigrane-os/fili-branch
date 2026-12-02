@@ -129,9 +129,36 @@ pub fn github_slug(repo: &Path) -> Option<String> {
     (slug.split('/').count() == 2).then(|| slug.to_string())
 }
 
-/// The ref the default branch is compared with: the local branch, else the one of the remote
+/// The ref the default branch is compared with: the local branch, unless it is behind the remote one (a pull request merged on the
+/// forge, nobody pulled yet: what is merged there counts as merged), or does not exist
 fn base_ref(repo: &Path, default: &str) -> String {
-    if exists(repo, &format!("refs/heads/{default}")) { default.to_string() } else { format!("origin/{default}") }
+    let remote = format!("origin/{default}");
+    if !exists(repo, &format!("refs/heads/{default}")) {
+        return remote;
+    }
+    if behind_remote(repo, default) { remote } else { default.to_string() }
+}
+
+/// The local default branch is strictly behind its remote one (so it can be fast-forwarded)
+fn behind_remote(repo: &Path, default: &str) -> bool {
+    let (local, remote) = (format!("refs/heads/{default}"), format!("refs/remotes/origin/{default}"));
+    exists(repo, &remote) && git(repo, &["rev-parse", &local]).1 != git(repo, &["rev-parse", &remote]).1 && git(repo, &["merge-base", "--is-ancestor", &local, &remote]).0
+}
+
+/// Brings the local default branch up to its remote one when it is only behind (never rewrites anything: a fast-forward)
+fn fast_forward(repo: &Path, default: &str) -> Result<(), String> {
+    if !behind_remote(repo, default) {
+        return Ok(());
+    }
+    let (local, remote) = (format!("refs/heads/{default}"), format!("origin/{default}"));
+    if checked_out_at(repo, default).is_some() {
+        let (ok, _, err) = git(repo, &["merge", "--ff-only", &remote]);
+        return if ok { Ok(()) } else { Err(err) };
+    }
+    let old = out(repo, &["rev-parse", &local]).ok_or("cannot read the default branch")?;
+    let new = out(repo, &["rev-parse", &remote]).ok_or("cannot read the remote branch")?;
+    let (ok, _, err) = git(repo, &["update-ref", "-m", "fast-forward to the remote", &local, &new, &old]);
+    if ok { Ok(()) } else { Err(err) }
 }
 
 pub struct Branch {
@@ -282,6 +309,7 @@ pub fn merge(repo: &Path, default: &str, branch: &str) -> Result<Merged, String>
     if !local {
         return Err(format!("{default} has no local branch: check it out once with `git switch {default}`"));
     }
+    fast_forward(repo, default)?;
     let before = out(repo, &["rev-parse", &format!("refs/heads/{default}")]).ok_or("cannot read the default branch")?;
     let message = format!("Merge branch '{}' into {default}", branch.strip_prefix("origin/").unwrap_or(branch));
     let in_place = checked_out_at(repo, default).is_some();
@@ -511,6 +539,39 @@ mod tests {
         let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&root).unwrap().display().to_string()).collect();
         assert_eq!(names, vec!["group/two", "one"]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    // A pull request merged on the forge and not pulled yet: its branch counts as merged, and a merge first catches the local branch up
+    #[test]
+    fn what_the_remote_merged_counts_and_a_merge_catches_up() {
+        let remote = repo("remote");
+        let local = temp_dir("clone");
+        let ok = Command::new("git").args(["clone", "-q"]).arg(&remote).arg(&local).status().unwrap().success();
+        assert!(ok);
+        // on the remote: a branch merged into main, and another one that is not
+        sh(&remote, &["switch", "-q", "-c", "done"]);
+        write(&remote, "d.txt", "d\n");
+        sh(&remote, &["add", "."]);
+        sh(&remote, &["commit", "-q", "-m", "done"]);
+        sh(&remote, &["switch", "-q", "-c", "open"]);
+        write(&remote, "o.txt", "o\n");
+        sh(&remote, &["add", "."]);
+        sh(&remote, &["commit", "-q", "-m", "open"]);
+        sh(&remote, &["switch", "-q", "main"]);
+        sh(&remote, &["merge", "-q", "--no-ff", "-m", "merge done", "done"]);
+        sh(&remote, &["switch", "-q", "--detach"]);
+        sh(&local, &["fetch", "-q", "origin"]);
+        sh(&local, &["remote", "set-head", "origin", "main"]);
+        let names: Vec<String> = unmerged(&local, "main").into_iter().map(|b| b.name).collect();
+        assert_eq!(names, vec!["origin/open"]);
+        assert_eq!(base_ref(&local, "main"), "origin/main");
+        let m = merge(&local, "main", "origin/open").unwrap();
+        assert_ne!(m.before, m.after);
+        // main now has what the remote had, plus the merge
+        assert!(local.join("d.txt").exists() || out(&local, &["show", "main:d.txt"]).is_some());
+        assert!(out(&local, &["show", "main:o.txt"]).is_some());
+        let _ = fs::remove_dir_all(remote);
+        let _ = fs::remove_dir_all(local);
     }
 
     #[test]
