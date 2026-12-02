@@ -618,10 +618,18 @@ mod tests {
         fs::write(dir.join(file), text).unwrap();
     }
 
+    // The merges under test commit with the identity of the repository, and a CI container has none of its own
+    fn identity(dir: &Path) {
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.org"), ("commit.gpgsign", "false")] {
+            sh(dir, &["config", key, value]);
+        }
+    }
+
     fn repo(name: &str) -> PathBuf {
         let dir = temp_dir(name);
         fs::create_dir_all(&dir).unwrap();
         sh(&dir, &["init", "-q", "-b", "main"]);
+        identity(&dir);
         write(&dir, "a.txt", "one\n");
         sh(&dir, &["add", "."]);
         sh(&dir, &["commit", "-q", "-m", "first"]);
@@ -717,6 +725,7 @@ mod tests {
         let local = temp_dir("clone");
         let ok = Command::new("git").args(["clone", "-q"]).arg(&remote).arg(&local).status().unwrap().success();
         assert!(ok);
+        identity(&local);
         // on the remote: a branch merged into main, and another one that is not
         sh(&remote, &["switch", "-q", "-c", "done"]);
         write(&remote, "d.txt", "d\n");
