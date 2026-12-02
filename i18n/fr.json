@@ -92,5 +92,6 @@
  "uncommitted changes": "modifications non validées",
  "you are on %1": "vous êtes sur %1",
  "This repository has no test command (make check, make test, cargo test)": "Ce dépôt n'a pas de commande de tests (make check, make test, cargo test)",
- "The git projects of this machine, and what is not merged yet": "Les projets git de cette machine, et ce qui n'est pas encore mergé"
+ "The git projects of this machine, and what is not merged yet": "Les projets git de cette machine, et ce qui n'est pas encore mergé",
+ "Into": "Dans"
 }

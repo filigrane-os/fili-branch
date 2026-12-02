@@ -79,8 +79,20 @@ pub fn discover(roots: &[PathBuf], depth: usize) -> Vec<PathBuf> {
     found
 }
 
-/// The default branch: what `origin/HEAD` points to, else `main`, `master`, `develop`, else the checked-out one
+/// The default branch: the one the user chose for this repository (`.git/fili-branch-default`, or `[defaults]` of the settings),
+/// else what `origin/HEAD` points to, else `main`, `master`, `develop`, else the checked-out one
 pub fn default_branch(repo: &Path) -> Option<String> {
+    let chosen = fs::read_to_string(repo.join(".git/fili-branch-default")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        .or_else(|| repo.file_name().and_then(|n| crate::settings::default_for(&n.to_string_lossy())));
+    if let Some(b) = chosen {
+        if exists(repo, &format!("refs/heads/{b}")) || exists(repo, &format!("refs/remotes/origin/{b}")) {
+            return Some(b);
+        }
+    }
+    remote_default_branch(repo)
+}
+
+fn remote_default_branch(repo: &Path) -> Option<String> {
     if let Some(r) = out(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
         if let Some(name) = r.strip_prefix("origin/") {
             if exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}")) {
@@ -223,6 +235,17 @@ fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The local branches a merge can go to: the usual trunk names that exist here and the default branch, the default first
+pub fn targets(repo: &Path, default: &str) -> Vec<String> {
+    let mut v = vec![default.to_string()];
+    for b in ["main", "master", "develop"] {
+        if !v.iter().any(|x| x == b) && exists(repo, &format!("refs/heads/{b}")) {
+            v.push(b.to_string());
+        }
+    }
+    v
 }
 
 /// Whether the merge can be done now, and if not why (a sentence for the user)
@@ -372,6 +395,7 @@ pub fn detail(repo: &Path) -> Value {
         .collect();
     s["branches"] = json!(branches);
     s["test_command"] = json!(tests);
+    s["targets"] = json!(targets(repo, &d));
     s
 }
 
@@ -487,6 +511,20 @@ mod tests {
         let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&root).unwrap().display().to_string()).collect();
         assert_eq!(names, vec!["group/two", "one"]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_default_branch_can_be_chosen() {
+        let r = repo("chosen");
+        sh(&r, &["branch", "develop"]);
+        assert_eq!(default_branch(&r).as_deref(), Some("main"));
+        fs::write(r.join(".git/fili-branch-default"), "develop\n").unwrap();
+        assert_eq!(default_branch(&r).as_deref(), Some("develop"));
+        // a branch that does not exist is ignored
+        fs::write(r.join(".git/fili-branch-default"), "nope\n").unwrap();
+        assert_eq!(default_branch(&r).as_deref(), Some("main"));
+        assert_eq!(targets(&r, "main"), vec!["main", "develop"]);
+        let _ = fs::remove_dir_all(r);
     }
 
     #[test]

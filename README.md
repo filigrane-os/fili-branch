@@ -13,7 +13,12 @@ Settings, optional: `~/.config/filigrane/fili-branch.toml`
 [branch]
 roots = ["~/Projects"]   # the folders searched for git repositories
 depth = 3                # how many levels down
+
+[defaults]               # the branch merges go to, per repository (folder name), when it is not what the remote says
+# myproject = "develop"
 ```
+
+The same choice for one clone: put the branch name in `.git/fili-branch-default`. The merge dialog also lets you pick another trunk (`main`, `develop`, `master`) for one merge.
 
 Without the window: `fili-branch list|show|test|merge|undo` (`fili-branch help`), and `fili-branch ctl` drives an open window.
 

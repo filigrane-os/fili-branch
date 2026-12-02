@@ -128,9 +128,13 @@ pub mod qobject {
         // Reads the open repository again
         #[qinvokable]
         fn reload(self: Pin<&mut Branch>);
-        // Merges a branch into the default branch of a repository
+        // Merges a branch into `target` (a local branch of the repository)
         #[qinvokable]
-        fn merge(self: Pin<&mut Branch>, path: &QString, branch: &QString);
+        fn merge(self: Pin<&mut Branch>, path: &QString, branch: &QString, target: &QString);
+        // Why a branch cannot be merged into `target` now: a sentence, empty when it can
+        #[qinvokable]
+        #[cxx_name = "mergeBlocker"]
+        fn merge_blocker(self: &Branch, path: &QString, branch: &QString, target: &QString) -> QString;
         // Runs the tests of a branch here
         #[qinvokable]
         #[cxx_name = "runTests"]
@@ -513,19 +517,21 @@ impl qobject::Branch {
         });
     }
 
-    pub fn merge(mut self: Pin<&mut Self>, path: &QString, branch: &QString) {
-        let (path, branch) = (path.to_string(), branch.to_string());
+    pub fn merge_blocker(&self, path: &QString, branch: &QString, target: &QString) -> QString {
+        let repo = std::path::PathBuf::from(path.to_string());
+        QString::from(&git::merge_blocker(&repo, &target.to_string(), &branch.to_string()).unwrap_or_default())
+    }
+
+    pub fn merge(mut self: Pin<&mut Self>, path: &QString, branch: &QString, target: &QString) {
+        let (path, branch, target) = (path.to_string(), branch.to_string(), target.to_string());
         let qt = self.qt_thread();
         self.as_mut().set_busy(true);
         std::thread::spawn(move || {
             let repo = std::path::PathBuf::from(&path);
-            let result = match git::default_branch(&repo) {
-                None => Err("no default branch".to_string()),
-                Some(default) => git::merge(&repo, &default, &branch).map(|m| {
-                    journal::record(&path, &default, &branch, &m.before, &m.after);
-                    default
-                }),
-            };
+            let result = git::merge(&repo, &target, &branch).map(|m| {
+                journal::record(&path, &target, &branch, &m.before, &m.after);
+                target
+            });
             let _ = qt.queue(move |mut b| {
                 b.as_mut().rust_mut().busy = false;
                 match result {

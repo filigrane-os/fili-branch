@@ -10,13 +10,14 @@ const HELP: &str = "Aiguillage: the git projects of this machine and their branc
   fili-branch list [--json]                 the repositories and how many branches wait in each
   fili-branch show REPO [--json]            the unmerged branches of a repository, with conflicts and tests
   fili-branch test REPO BRANCH              run the tests of a branch (in a temporary worktree) and show the result
-  fili-branch merge REPO BRANCH             merge a branch into the default branch (--no-ff, nothing is pushed)
+  fili-branch merge REPO BRANCH [--into B]  merge a branch into the default branch, or into B (--no-ff, nothing is pushed)
   fili-branch undo                          take the last merge back
   fili-branch ctl [--pid PID] action NAME | state | actions   drive the open window";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let json_out = args.iter().any(|a| a == "--json");
-    let rest: Vec<&String> = args.iter().skip(1).filter(|a| a.as_str() != "--json").collect();
+    let into = args.iter().position(|a| a == "--into").and_then(|i| args.get(i + 1)).cloned();
+    let rest: Vec<&String> = args.iter().skip(1).filter(|a| a.as_str() != "--json").filter(|a| Some(*a) != into.as_ref() && a.as_str() != "--into").collect();
     match args.first().map(String::as_str) {
         Some("list") => {
             let repos = scan();
@@ -60,7 +61,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("merge") => {
             let repo = repo_arg(&rest)?;
             let branch = rest.get(1).ok_or("usage: fili-branch merge REPO BRANCH")?;
-            let default = git::default_branch(&repo).ok_or("no default branch")?;
+            let default = into.or_else(|| git::default_branch(&repo)).ok_or("no default branch")?;
             let m = git::merge(&repo, &default, branch)?;
             journal::record(&repo.display().to_string(), &default, branch, &m.before, &m.after);
             println!("{branch} merged into {default}. `fili-branch undo` takes it back (nothing was pushed).");

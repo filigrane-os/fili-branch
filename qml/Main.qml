@@ -69,7 +69,7 @@ ApplicationWindow {
         if (!b || !b.can_merge)
             return;
         pending = b;
-        confirm.open();
+        confirm.begin();
     }
     function stepBranch(n) {
         if (branches.length === 0)
@@ -123,7 +123,8 @@ ApplicationWindow {
     Timer {
         readonly property var args: Qt.application.arguments
         readonly property int at: args.indexOf("--shot")
-        interval: 2500
+        // `--shot FILE [MILLISECONDS]`: how long to wait before drawing (default 2.5 s)
+        interval: at >= 0 && at + 2 < args.length && Number(args[at + 2]) > 0 ? Number(args[at + 2]) : 2500
         running: at >= 0 && at + 1 < args.length
         onTriggered: scene.grabToImage(r => { r.saveToFile(args[at + 1]); Qt.quit(); })
     }
@@ -466,14 +467,48 @@ ApplicationWindow {
             id: confirm
             readonly property var b: win.pending
             readonly property string tests: b && b.check ? b.check.state : "none"
-            title: b ? Fili.tr("Merge %1 into %2?").replace("%1", b.name).replace("%2", win.defaultBranch) : ""
+            // Where the merge goes: the default branch, or another trunk of the repository (develop → main)
+            property string target: ""
+            property string blocker: ""
+            readonly property var targets: (win.detail.targets || []).filter(x => !b || x !== b.name)
+            function begin() { choose(win.defaultBranch); open(); }
+            function choose(name) {
+                target = name;
+                blocker = b ? br.mergeBlocker(win.repoPath, b.name, name) : "";
+            }
+            title: b ? Fili.tr("Merge %1 into %2?").replace("%1", b.name).replace("%2", target) : ""
             confirmLabel: Fili.tr("Merge")
+            confirmEnabled: target !== "" && blocker === ""
             cardWidth: 480
-            onAccepted: if (b) br.merge(win.repoPath, b.name)
+            onAccepted: if (b) br.merge(win.repoPath, b.name, target)
+            Row {
+                visible: confirm.targets.length > 1
+                spacing: FiliTheme.space2
+                Text { anchors.verticalCenter: parent.verticalCenter; text: Fili.tr("Into"); font.family: FiliTheme.font; font.pixelSize: FiliTheme.size; color: FiliTheme.textSecondary }
+                Repeater {
+                    model: confirm.targets
+                    Rectangle {
+                        id: chip
+                        required property string modelData
+                        readonly property bool on: confirm.target === modelData
+                        width: chipText.implicitWidth + 2 * FiliTheme.space3
+                        height: 24
+                        radius: FiliTheme.radiusControl
+                        color: on ? FiliTheme.selection : chipArea.containsMouse ? FiliTheme.hoverFill : "transparent"
+                        border.width: FiliTheme.borderWidth
+                        border.color: on ? FiliTheme.accentColor : FiliTheme.border
+                        Text { id: chipText; anchors.centerIn: parent; text: chip.modelData; font.family: FiliTheme.mono; font.pixelSize: FiliTheme.sizeList; font.weight: chip.on ? FiliTheme.weightAccent : Font.Normal; color: FiliTheme.text }
+                        MouseArea { id: chipArea; anchors.fill: parent; hoverEnabled: true; onClicked: confirm.choose(chip.modelData) }
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: modelData
+                        Accessible.checked: on
+                    }
+                }
+            }
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: confirm.b ? Fili.tr("The commits of this branch (%1) are added to %2 with a merge commit. Nothing is pushed, and Undo puts %2 back as it was.").replace("%1", confirm.b.ahead).replace(/%2/g, win.defaultBranch) : ""
+                text: confirm.b ? Fili.tr("The commits of this branch (%1) are added to %2 with a merge commit. Nothing is pushed, and Undo puts %2 back as it was.").replace("%1", confirm.b.ahead).replace(/%2/g, confirm.target) : ""
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
                 color: FiliTheme.textSecondary
@@ -481,7 +516,17 @@ ApplicationWindow {
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
-                visible: confirm.tests !== "pass"
+                visible: confirm.blocker !== ""
+                text: Fili.tr(confirm.blocker)
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.size
+                font.weight: FiliTheme.weightAccent
+                color: FiliTheme.danger
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                visible: confirm.tests !== "pass" && confirm.blocker === ""
                 text: confirm.tests === "fail" ? Fili.tr("Its tests failed.") : confirm.tests === "pending" || confirm.tests === "running" ? Fili.tr("Its tests are still running.") : Fili.tr("Its tests have not been run.")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
