@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Favorite repositories: the star of a row in the sidebar (or `Ctrl+D`) puts it in a Favorites section at the top.
+
 ## 0.1.0 - 2026-12-02
 
 First version: the repositories under `~/Projects` in a sidebar; the unmerged branches of the open one with their distance to the default branch, merge conflicts, and tests (GitHub checks or a local run); a merge into the default branch in one click, with undo; `fili-branch list|show|test|merge|undo` on the command line. The branch a merge goes to is the default branch of the remote, can be fixed per repository (`.git/fili-branch-default`, `[defaults]`), and can be changed in the merge dialog (`--into` on the command line). The state of each branch's pull request is shown, branches whose PR is over are hidden by default, and a branch can be deleted locally and/or on origin with Undo. A third panel draws the commit tree of the selected branch and the default branch.

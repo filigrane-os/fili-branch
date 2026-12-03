@@ -1,7 +1,7 @@
 // Window of Aiguillage (fili-branch): the git projects of this machine. Header (title, refresh, window buttons), sidebar (the
-// repositories, those with branches that wait first), the open repository's unmerged branches with their merge and tests state,
+// favorite repositories, then the others, those with branches that wait first), the open repository's unmerged branches with their merge and tests state,
 // a footer: the anatomy of every fili-* window (app-window.md of the filigrane-ui skill, Casier is the reference).
-// Shortcuts: Ctrl+R refresh, Up / Down branch, Alt+Up / Alt+Down repository, Return merge the selected branch, T run its tests,
+// Shortcuts: Ctrl+R refresh, Up / Down branch, Alt+Up / Alt+Down repository, Ctrl+D favorite, Return merge the selected branch, T run its tests,
 // Ctrl+Z undo the last merge, Ctrl+W close.
 import QtQuick
 import QtQuick.Controls.Basic
@@ -28,7 +28,30 @@ ApplicationWindow {
     // ---- State ---------------------------------------------------------------------------------------------------
     readonly property var repos: JSON.parse(br.repos)
     readonly property var waiting: repos.filter(r => r.unmerged > 0)
-    readonly property var upToDate: repos.filter(r => r.unmerged === 0)
+    // The favorite repositories (their paths, kept between two launches) have their own section and are not listed twice
+    property var favorites: loadFavorites()
+    readonly property var starred: repos.filter(r => favorites.indexOf(r.path) >= 0)
+    readonly property var otherWaiting: waiting.filter(r => favorites.indexOf(r.path) < 0)
+    readonly property var otherUpToDate: repos.filter(r => r.unmerged === 0 && favorites.indexOf(r.path) < 0)
+    function loadFavorites() {
+        try {
+            const list = JSON.parse(Fili.uiState("favorites") || "[]");
+            return Array.isArray(list) ? list : [];
+        } catch (e) {
+            return [];
+        }
+    }
+    function toggleFavorite(path) {
+        // read again: another window may have changed the list
+        const list = loadFavorites();
+        const at = list.indexOf(path);
+        if (at < 0)
+            list.push(path);
+        else
+            list.splice(at, 1);
+        Fili.setUiState("favorites", JSON.stringify(list));
+        favorites = list;
+    }
     readonly property var detail: JSON.parse(br.detail)
     property string repoPath: ""
     property string selectedName: ""
@@ -46,7 +69,7 @@ ApplicationWindow {
     readonly property color tintSurface: FiliTheme.alpha(onAccent, 0.12)
     readonly property color tintHover: FiliTheme.alpha(onAccent, 0.2)
     function attend(text) { attentionText = text || Fili.tr("Needs your attention"); }
-    onActiveChanged: if (active) { attentionText = ""; refresh(); }
+    onActiveChanged: if (active) { attentionText = ""; favorites = loadFavorites(); refresh(); }
     readonly property bool headerShown: showHeader
     readonly property bool footerShown: showFooter || br.message !== "" || attending
     readonly property bool typing: confirm.visible || deleteDialog.visible
@@ -101,7 +124,7 @@ ApplicationWindow {
         selectedName = branches[Math.max(0, Math.min(branches.length - 1, at < 0 ? (n > 0 ? 0 : branches.length - 1) : at + n))].name;
     }
     function stepRepo(n) {
-        const all = waiting.concat(upToDate);
+        const all = starred.concat(otherWaiting, otherUpToDate);
         if (all.length === 0)
             return;
         const at = all.findIndex(r => r.path === repoPath);
@@ -182,6 +205,7 @@ ApplicationWindow {
         "run-tests": { on: () => !win.typing && win.selected !== null && win.hasTests, run: () => br.runTests(win.repoPath, win.selected.name) },
         "undo": { on: () => !win.typing && br.lastMerge() !== "", run: () => br.undoMerge() },
         "copy-branch": { on: () => win.selected !== null, run: () => Fili.copyText(win.selected.name) },
+        "toggle-favorite": { on: () => !win.typing && win.repoPath !== "", run: () => win.toggleFavorite(win.repoPath) },
         "open-folder": { on: () => win.repoPath !== "", run: () => Fili.openPath(win.repoPath) },
         "settings": { on: () => true, run: () => Fili.openSettings() },
         "toggle-header": { on: () => true, run: () => win.showHeader = !win.showHeader },
@@ -231,6 +255,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Down"; enabled: !win.typing; onActivated: win.runAction("next-repository") }
     Shortcut { sequence: "Alt+Up"; enabled: !win.typing; onActivated: win.runAction("previous-repository") }
     Shortcut { sequence: "Return"; enabled: !win.typing && !win.aboutOpen; onActivated: win.runAction("merge") }
+    Shortcut { sequence: "Ctrl+D"; enabled: !win.typing; onActivated: win.runAction("toggle-favorite") }
     Shortcut { sequence: "Delete"; enabled: !win.typing; onActivated: win.runAction("delete-branch") }
     Shortcut { sequence: "T"; enabled: !win.typing; onActivated: win.runAction("run-tests") }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing; onActivated: win.runAction("undo") }
@@ -309,31 +334,51 @@ ApplicationWindow {
             anchors { top: toolbar.bottom; bottom: debug.top; left: parent.left }
             width: FiliTheme.sidebarWidth
             FiliSidebarSection {
-                title: Fili.tr("To merge")
-                count: win.waiting.length > 0 ? String(win.waiting.length) : ""
-                visible: win.waiting.length > 0
+                title: Fili.tr("Favorites")
+                count: win.starred.length > 0 ? String(win.starred.length) : ""
+                visible: win.starred.length > 0
                 Repeater {
-                    model: win.waiting
+                    model: win.starred
                     RepoRow {
                         required property var modelData
                         repo: modelData
                         current: modelData.path === win.repoPath
+                        favorite: win.favorites.indexOf(modelData.path) >= 0
                         onPicked: win.openRepo(modelData.path)
+                        onFavoriteToggled: win.toggleFavorite(modelData.path)
+                    }
+                }
+            }
+            FiliSidebarSection {
+                title: Fili.tr("To merge")
+                count: win.otherWaiting.length > 0 ? String(win.otherWaiting.length) : ""
+                visible: win.otherWaiting.length > 0
+                Repeater {
+                    model: win.otherWaiting
+                    RepoRow {
+                        required property var modelData
+                        repo: modelData
+                        current: modelData.path === win.repoPath
+                        favorite: win.favorites.indexOf(modelData.path) >= 0
+                        onPicked: win.openRepo(modelData.path)
+                        onFavoriteToggled: win.toggleFavorite(modelData.path)
                     }
                 }
             }
             FiliSidebarSection {
                 title: Fili.tr("Up to date")
-                count: win.upToDate.length > 0 ? String(win.upToDate.length) : ""
-                visible: win.upToDate.length > 0
-                folded: win.waiting.length > 0
+                count: win.otherUpToDate.length > 0 ? String(win.otherUpToDate.length) : ""
+                visible: win.otherUpToDate.length > 0
+                folded: win.otherWaiting.length > 0 || win.starred.length > 0
                 Repeater {
-                    model: win.upToDate
+                    model: win.otherUpToDate
                     RepoRow {
                         required property var modelData
                         repo: modelData
                         current: modelData.path === win.repoPath
+                        favorite: win.favorites.indexOf(modelData.path) >= 0
                         onPicked: win.openRepo(modelData.path)
+                        onFavoriteToggled: win.toggleFavorite(modelData.path)
                     }
                 }
             }
