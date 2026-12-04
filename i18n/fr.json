@@ -109,5 +109,7 @@
  "This branch is not merged: its commits would be lost. Undo brings it back.": "Cette branche n'est pas mergée : ses commits seraient perdus. Annuler la remet.",
  "%1 deleted": "%1 supprimée",
  "Tree": "Arbre",
- "All branches": "Toutes les branches"
+ "All branches": "Toutes les branches",
+  "Fold the sidebar to icons": "Réduire la barre latérale en icônes",
+  "Show the sidebar": "Afficher la barre latérale"
 }
