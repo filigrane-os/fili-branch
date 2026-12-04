@@ -1,6 +1,6 @@
 [package]
 name = "fili-branch"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Aiguillage (fili-branch): the git projects of the machine, their unmerged branches, their tests, and a merge in one click"
 license = "GPL-3.0-or-later"
