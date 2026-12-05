@@ -128,6 +128,9 @@ pub mod qobject {
         // Reads the open repository again
         #[qinvokable]
         fn reload(self: Pin<&mut Branch>);
+        // The user asked for a refresh: the open repository is fetched again, then everything is read
+        #[qinvokable]
+        fn refresh(self: Pin<&mut Branch>);
         // Merges a branch into `target` (a local branch of the repository)
         #[qinvokable]
         fn merge(self: Pin<&mut Branch>, path: &QString, branch: &QString, target: &QString);
@@ -176,7 +179,13 @@ pub mod qobject {
 }
 
 
-use std::{path::PathBuf, pin::Pin};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    pin::Pin,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -449,6 +458,34 @@ pub struct BranchRust {
     current: String,
 }
 
+// A repository is fetched at most once in this time (the sidebar is read again every minute)
+const FETCH_EVERY: Duration = Duration::from_secs(600);
+
+static FETCHED: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Default::default);
+
+/// `git fetch` of the repositories not asked lately, a few at a time; true when one of them could be read
+fn fetch_stale(repos: &[serde_json::Value]) -> bool {
+    let due: Vec<PathBuf> = {
+        let mut seen = FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let due: Vec<PathBuf> = repos.iter().filter_map(|r| r["path"].as_str().map(PathBuf::from)).filter(|p| seen.get(p).is_none_or(|t| t.elapsed() >= FETCH_EVERY)).collect();
+        seen.extend(due.iter().map(|p| (p.clone(), Instant::now())));
+        due
+    };
+    let mut any = false;
+    for group in due.chunks(8) {
+        let handles: Vec<_> = group.iter().cloned().map(|p| std::thread::spawn(move || git::fetch(&p))).collect();
+        for h in handles {
+            any |= h.join().unwrap_or(false);
+        }
+    }
+    any
+}
+
+/// The next scan fetches this repository again (an explicit refresh)
+fn forget_fetch(path: &str) {
+    FETCHED.lock().unwrap_or_else(|e| e.into_inner()).remove(std::path::Path::new(path));
+}
+
 impl Default for BranchRust {
     fn default() -> Self {
         BranchRust { repos: QString::from("[]"), detail: QString::from("{}"), message: QString::default(), failed: false, busy: false, current: String::new() }
@@ -487,8 +524,14 @@ impl qobject::Branch {
                     b.as_mut().changed();
                 });
             };
-            let repos = cli::scan();
+            let mut repos = cli::scan();
             show(&qt, repos.clone());
+            // Then what moved on the remotes, and a second answer if something did
+            if fetch_stale(&repos) {
+                repos = cli::scan();
+                show(&qt, repos.clone());
+                let _ = qt.queue(|b| b.reload());
+            }
             // The pull requests of the GitHub repositories that have branches waiting (every ten minutes at most): the branches whose
             // pull request is over stop counting, so a second answer follows
             let slugs: Vec<String> = repos.iter().filter(|r| r["unmerged"].as_u64().unwrap_or(0) + r["finished"].as_u64().unwrap_or(0) > 0).filter_map(|r| r["github"].as_str()).filter(|s| checks::prs_stale(Some(s), 600)).map(String::from).collect();
@@ -504,6 +547,12 @@ impl qobject::Branch {
 
     pub fn open_repo(mut self: Pin<&mut Self>, path: &QString) {
         self.as_mut().rust_mut().current = path.to_string();
+        self.reload();
+    }
+
+    pub fn refresh(mut self: Pin<&mut Self>) {
+        forget_fetch(&self.current);
+        self.as_mut().scan();
         self.reload();
     }
 

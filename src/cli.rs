@@ -38,6 +38,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             println!("{} (default branch: {})", d["name"].as_str().unwrap_or(""), d["default"].as_str().unwrap_or("?"));
+            if let Some(v) = d["diverged"].as_object() {
+                println!("{} and origin have diverged: {} to push, {} to pull", d["default"].as_str().unwrap_or("?"), v["push"], v["pull"]);
+            }
             for b in d["branches"].as_array().into_iter().flatten() {
                 let merge = if b["conflict"] == true { "conflict" } else if b["can_merge"] == true { "mergeable" } else { "blocked" };
                 println!("  {:<32} +{} -{}  {:<9} tests: {}  {}", b["name"].as_str().unwrap_or(""), b["ahead"], b["behind"], merge, b["check"]["state"].as_str().unwrap_or("none"), b["subject"].as_str().unwrap_or(""));

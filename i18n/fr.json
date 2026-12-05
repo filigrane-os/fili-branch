@@ -110,6 +110,7 @@
  "%1 deleted": "%1 supprimée",
  "Tree": "Arbre",
  "All branches": "Toutes les branches",
+ "%1 and origin have diverged: %2 to push, %3 to pull": "%1 et origin ont divergé : %2 à pousser, %3 à récupérer",
  "Favorites": "Favoris",
  "Add to favorites": "Ajouter aux favoris",
  "Remove from favorites": "Retirer des favoris",
