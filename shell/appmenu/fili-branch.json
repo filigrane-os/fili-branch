@@ -38,6 +38,11 @@
      "exec": "fili-branch ctl --pid %pid action open-folder"
     },
     {
+     "label": "Favorite Project",
+     "exec": "fili-branch ctl --pid %pid action toggle-favorite",
+     "keys": "Ctrl+D"
+    },
+    {
      "label": "Copy Branch Name",
      "exec": "fili-branch ctl --pid %pid action copy-branch",
      "keys": "Ctrl+C"

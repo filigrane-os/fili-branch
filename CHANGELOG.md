@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Favorite repositories: the star of a row in the sidebar (or `Ctrl+D`) puts it in a Favorites section at the top.
+
 ## 0.1.2 - 2026-12-04
 
 - Theme: fili-ui 0.20.0 (the theme's colours by name, secondary and info roles).

@@ -92,6 +92,11 @@
       "keys": "Ctrl+C"
     },
     {
+      "name": "toggle-favorite",
+      "label": "Favorite Project",
+      "keys": "Ctrl+D"
+    },
+    {
       "name": "open-folder",
       "label": "Open Folder"
     },

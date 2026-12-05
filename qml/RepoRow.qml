@@ -1,5 +1,5 @@
 // A repository in the sidebar: its name, the branch it is on, a mark when the working tree has changes, and the number of
-// branches that wait to be merged.
+// branches that wait to be merged. A star (shown under the pointer, and always on a favorite) adds it to the favorites.
 import QtQuick
 import Fili.Branch
 import Fili.UI
@@ -8,7 +8,10 @@ Item {
     id: row
     required property var repo
     property bool current: false
+    property bool favorite: false
     signal picked()
+    signal favoriteToggled()
+    readonly property bool starShown: favorite || activeFocus || area.containsMouse || star.containsMouse
 
     width: parent ? parent.width : 0
     height: 40
@@ -20,7 +23,7 @@ Item {
         color: row.current ? FiliTheme.selection : area.containsMouse ? FiliTheme.hoverFill : "transparent"
     }
     Column {
-        anchors { left: parent.left; leftMargin: FiliTheme.margin; right: badge.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
+        anchors { left: parent.left; leftMargin: FiliTheme.margin; right: row.starShown ? star.left : badge.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
         Text {
             width: parent.width
             text: row.repo.name
@@ -59,6 +62,17 @@ Item {
         }
     }
     MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; onClicked: row.picked() }
+    // After the row's MouseArea: a click on the star does not open the repository
+    FiliIconButton {
+        id: star
+        visible: row.starShown
+        anchors { right: badge.visible ? badge.left : parent.right; rightMargin: badge.visible ? FiliTheme.space1 : FiliTheme.space3; verticalCenter: parent.verticalCenter }
+        name: "star"
+        filled: row.favorite
+        iconSize: 14
+        tip: row.favorite ? Fili.tr("Remove from favorites") : Fili.tr("Add to favorites")
+        onClicked: row.favoriteToggled()
+    }
     Accessible.role: Accessible.Button
     Accessible.name: row.repo.name + (row.repo.unmerged > 0 ? ", " + row.repo.unmerged : "")
 }

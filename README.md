@@ -1,6 +1,6 @@
 # Aiguillage (`fili-branch`)
 
-The git projects of the machine in one window: a sidebar of repositories (those with branches waiting come first), and for the open one the branches that are **not merged yet** into the default branch, each with
+The git projects of the machine in one window: a sidebar of repositories (your favorites in their own section at the top, set with the star of a row or `Ctrl+D`; then those with branches waiting), and for the open one the branches that are **not merged yet** into the default branch, each with
 
 - how far it is (`+3 −1`: commits ahead and behind) and its last commit;
 - whether merging it **would conflict** (`git merge-tree`, nothing is written to your working tree);

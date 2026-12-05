@@ -110,6 +110,9 @@
  "%1 deleted": "%1 supprimée",
  "Tree": "Arbre",
  "All branches": "Toutes les branches",
-  "Fold the sidebar to icons": "Réduire la barre latérale en icônes",
-  "Show the sidebar": "Afficher la barre latérale"
+ "Favorites": "Favoris",
+ "Add to favorites": "Ajouter aux favoris",
+ "Remove from favorites": "Retirer des favoris",
+ "Fold the sidebar to icons": "Réduire la barre latérale en icônes",
+ "Show the sidebar": "Afficher la barre latérale"
 }
