@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 - 2026-12-05
+
+Favorite repositories: the star of a row in the sidebar (or `Ctrl+D`) puts it in a Favorites section at the top.
+
+A branch merged into the remote default branch counts as merged, even when the local one has diverged from it (the window then says so). The remotes are fetched in the background (`git fetch --prune`, at most every ten minutes, and on Refresh).
+
 ## 0.1.2 - 2026-12-04
 
 - Theme: fili-ui 0.20.0 (the theme's colours by name, secondary and info roles).
