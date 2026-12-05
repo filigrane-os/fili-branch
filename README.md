@@ -5,6 +5,7 @@ The git projects of the machine in one window: a sidebar of repositories (your f
 - how far it is (`+3 −1`: commits ahead and behind) and its last commit;
 - whether merging it **would conflict** (`git merge-tree`, nothing is written to your working tree);
 - what is known of its **tests**: the checks of GitHub for a pushed branch (`gh`, optional), or the test command of the repository run here on demand in a temporary worktree (`make check`, `make test` or `cargo test`; `.git/fili-branch-test` overrides it, `none` turns it off);
+- merged means reachable from the local default branch or from `origin`'s; the remotes are fetched in the background (`git fetch --prune`, every ten minutes at most and on Refresh), and a default branch that has diverged from `origin` is pointed out;
 - the state of its **pull request** (`gh`, optional: merged, closed, open): branches whose PR is over and that have not moved since are hidden by default and no longer counted in the sidebar;
 - a **trash** button: deletes the branch here and/or on origin (never a trunk, nor the branch you are on); Undo recreates it at its commit;
 - a third panel, the **tree**: the commit graph of the selected branch and the default branch (all branches when none is selected), with the lanes, merges and the branches and tags that sit on each commit;

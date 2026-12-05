@@ -69,7 +69,7 @@ ApplicationWindow {
     readonly property color tintSurface: FiliTheme.alpha(onAccent, 0.12)
     readonly property color tintHover: FiliTheme.alpha(onAccent, 0.2)
     function attend(text) { attentionText = text || Fili.tr("Needs your attention"); }
-    onActiveChanged: if (active) { attentionText = ""; favorites = loadFavorites(); refresh(); }
+    onActiveChanged: if (active) { attentionText = ""; favorites = loadFavorites(); br.scan(); br.reload(); }
     readonly property bool headerShown: showHeader
     readonly property bool footerShown: showFooter || br.message !== "" || attending
     readonly property bool typing: confirm.visible || deleteDialog.visible
@@ -105,7 +105,7 @@ ApplicationWindow {
         Fili.setUiState("repo", path);
         Qt.callLater(publishContext);
     }
-    function refresh() { br.scan(); br.reload(); }
+    function refresh() { br.refresh(); }
     function askMerge(b) {
         if (!b || !b.can_merge)
             return;
@@ -403,7 +403,7 @@ ApplicationWindow {
                 id: info
                 visible: win.repoPath !== "" && win.detail.path === win.repoPath
                 width: parent.width - (graphPanel.visible ? graphPanel.width : 0)
-                height: visible ? 52 : 0
+                height: visible ? (diverged.visible ? 70 : 52) : 0
                 Column {
                     anchors { left: parent.left; leftMargin: FiliTheme.margin; right: parent.right; rightMargin: FiliTheme.margin; verticalCenter: parent.verticalCenter }
                     spacing: 2
@@ -422,6 +422,16 @@ ApplicationWindow {
                         font.family: FiliTheme.font
                         font.pixelSize: FiliTheme.size
                         color: FiliTheme.textSecondary
+                    }
+                    Text {
+                        id: diverged
+                        visible: !!win.detail.diverged
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: !win.detail.diverged ? "" : Fili.tr("%1 and origin have diverged: %2 to push, %3 to pull").replace("%1", win.defaultBranch).replace("%2", win.detail.diverged.push).replace("%3", win.detail.diverged.pull)
+                        font.family: FiliTheme.font
+                        font.pixelSize: FiliTheme.size
+                        color: FiliTheme.warning
                     }
                 }
                 FiliCheckBox {

@@ -177,6 +177,43 @@ pub struct Branch {
     pub pushed: bool,
 }
 
+/// What a branch can be merged into to count as merged: the local default branch and its remote counterpart, those that exist
+fn trunks(repo: &Path, default: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    if exists(repo, &format!("refs/heads/{default}")) {
+        v.push(format!("refs/heads/{default}"));
+    }
+    if exists(repo, &format!("refs/remotes/origin/{default}")) {
+        v.push(format!("refs/remotes/origin/{default}"));
+    }
+    v
+}
+
+/// `(to push, to pull)` when the local default branch and its remote one each have commits the other lacks
+pub fn diverged(repo: &Path, default: &str) -> Option<(u32, u32)> {
+    let range = format!("refs/heads/{default}...refs/remotes/origin/{default}");
+    let text = out(repo, &["rev-list", "--left-right", "--count", &range])?;
+    let mut it = text.split_whitespace().filter_map(|n| n.parse::<u32>().ok());
+    let (push, pull) = (it.next()?, it.next()?);
+    (push > 0 && pull > 0).then_some((push, pull))
+}
+
+/// Updates what is known of `origin` (`git fetch --prune`): only the remote-tracking refs move. Never asks for anything: a remote
+/// that needs a password or a passphrase just fails.
+pub fn fetch(repo: &Path) -> bool {
+    if out(repo, &["remote", "get-url", "origin"]).is_none() {
+        return false;
+    }
+    let mut c = Command::new("git");
+    c.arg("-C").arg(repo).args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15", "fetch", "--prune", "--quiet", "--no-recurse-submodules", "origin"]);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never");
+    // the user's own ssh command stays; otherwise ssh must not wait for an answer
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() && out(repo, &["config", "core.sshCommand"]).is_none() {
+        c.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=10");
+    }
+    c.status().is_ok_and(|s| s.success())
+}
+
 /// The branches that are not merged into the default branch, newest first
 pub fn unmerged(repo: &Path, default: &str) -> Vec<Branch> {
     unmerged_with(repo, default, true)
@@ -187,7 +224,15 @@ fn unmerged_with(repo: &Path, default: &str, distances: bool) -> Vec<Branch> {
     let base = base_ref(repo, default);
     let current = current_branch(repo);
     let fmt = "%(refname)%1f%(objectname)%1f%(committerdate:unix)%1f%(authorname)%1f%(contents:subject)";
-    let Some(listing) = out(repo, &["for-each-ref", &format!("--format={fmt}"), "--no-merged", &base, "refs/heads", "refs/remotes/origin"]) else { return Vec::new() };
+    let trunks = trunks(repo, default);
+    let format = format!("--format={fmt}");
+    let mut args = vec!["for-each-ref", &format];
+    // several `--no-merged`: a branch reachable from any of them is left out
+    for t in if trunks.is_empty() { std::slice::from_ref(&base) } else { &trunks[..] } {
+        args.extend(["--no-merged", t.as_str()]);
+    }
+    args.extend(["refs/heads", "refs/remotes/origin"]);
+    let Some(listing) = out(repo, &args) else { return Vec::new() };
     let mut local: Vec<(String, String)> = Vec::new();
     for l in listing.lines() {
         let f: Vec<&str> = l.split('\u{1f}').collect();
@@ -214,12 +259,13 @@ fn unmerged_with(repo: &Path, default: &str, distances: bool) -> Vec<Branch> {
             continue;
         }
         let pushed = distances && !remote_only && out(repo, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{name}")]).is_some_and(|r| r == sha);
-        let (behind, ahead) = if !distances { (0, 0) } else { out(repo, &["rev-list", "--left-right", "--count", &format!("{base}...{sha}")])
-            .and_then(|s| {
-                let mut it = s.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
-                Some((it.next()?, it.next()?))
-            })
-            .unwrap_or((0, 0)) };
+        let count = |args: &[&str]| out(repo, args).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let (behind, ahead) = if !distances { (0, 0) } else {
+            // ahead: what neither the local default branch nor the remote one has
+            let mut own = vec!["rev-list", "--count", sha, "--not"];
+            own.extend(trunks.iter().map(String::as_str));
+            (count(&["rev-list", "--count", &format!("{sha}..{base}")]), count(&own))
+        };
         branches.push(Branch {
             current: current.as_deref() == Some(name.as_str()),
             name,
@@ -459,7 +505,10 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
     let own: HashSet<String> = if branch.is_empty() {
         HashSet::new()
     } else {
-        out(repo, &["rev-list", &format!("{base}..{branch}")]).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
+        let trunks = trunks(repo, default);
+        let mut range = vec!["rev-list", branch, "--not"];
+        range.extend(trunks.iter().map(String::as_str));
+        out(repo, &range).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
     };
     struct C {
         sha: String,
@@ -542,6 +591,7 @@ pub fn summary(repo: &Path) -> Value {
         "default": default,
         "current": current_branch(repo),
         "dirty": dirty(repo),
+        "diverged": default.as_deref().and_then(|d| diverged(repo, d)).map(|(push, pull)| json!({ "push": push, "pull": pull })),
         "unmerged": branches.len(),
         "finished": finished,
         "github": slug,
@@ -748,6 +798,35 @@ mod tests {
         // main now has what the remote had, plus the merge
         assert!(local.join("d.txt").exists() || out(&local, &["show", "main:d.txt"]).is_some());
         assert!(out(&local, &["show", "main:o.txt"]).is_some());
+        let _ = fs::remove_dir_all(remote);
+        let _ = fs::remove_dir_all(local);
+    }
+
+    // Local merges never pushed while the forge moved on: what the remote merged still counts as merged
+    #[test]
+    fn a_diverged_default_branch_still_sees_what_the_remote_merged() {
+        let remote = repo("divremote");
+        sh(&remote, &["switch", "-q", "-c", "done"]);
+        write(&remote, "d.txt", "d\n");
+        sh(&remote, &["add", "."]);
+        sh(&remote, &["commit", "-q", "-m", "done"]);
+        sh(&remote, &["switch", "-q", "main"]);
+        let local = temp_dir("divclone");
+        assert!(Command::new("git").args(["clone", "-q"]).arg(&remote).arg(&local).status().unwrap().success());
+        identity(&local);
+        write(&local, "l.txt", "l\n");
+        sh(&local, &["add", "."]);
+        sh(&local, &["commit", "-q", "-m", "local only"]);
+        assert_eq!(diverged(&local, "main"), None);
+        sh(&remote, &["merge", "-q", "--no-ff", "-m", "merge done", "done"]);
+        assert_eq!(unmerged(&local, "main").len(), 1);
+        assert!(fetch(&local));
+        assert!(unmerged(&local, "main").is_empty());
+        assert_eq!(diverged(&local, "main"), Some((1, 2)));
+        // a branch deleted on the remote is forgotten by the next fetch
+        sh(&remote, &["branch", "-q", "-D", "done"]);
+        assert!(fetch(&local));
+        assert!(!exists(&local, "refs/remotes/origin/done"));
         let _ = fs::remove_dir_all(remote);
         let _ = fs::remove_dir_all(local);
     }
