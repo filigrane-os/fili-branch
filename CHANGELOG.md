@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-05
 
 Favorite repositories: the star of a row in the sidebar (or `Ctrl+D`) puts it in a Favorites section at the top.
 
