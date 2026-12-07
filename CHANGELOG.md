@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- A Minimize button in the header (fili-ui 0.24.0): the window is put aside in the taskbar and comes back to its place (`fili-window`).
+
 ## 0.2.0 - 2026-12-05
 
 Favorite repositories: the star of a row in the sidebar (or `Ctrl+D`) puts it in a Favorites section at the top.
