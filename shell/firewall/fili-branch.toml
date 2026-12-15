@@ -1,0 +1,3 @@
+allow = "all"
+why = "Fetches and pushes your Git repositories."
+why_fr = "Récupère et envoie vos dépôts Git."

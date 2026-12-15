@@ -51,7 +51,7 @@ uninstall:
 	rm -f $(DESTDIR)$(DATADIR)/applications/fili-branch.desktop
 	rm -f $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-branch.svg
 	rm -rf $(DESTDIR)$(DATADIR)/licenses/fili-branch
-	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-branch.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-branch.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-branch.md
+	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-branch.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-branch.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-branch.md $(DESTDIR)$(DATADIR)/filigrane/shell/firewall/fili-branch.toml
 
 # Development. `make dev` builds without link-time optimisation (target/fast); `make run` starts that build with the QML read from the source folders (this one and ../fili-ui),
 # so after a change of a .qml file just run it again, no build. `make run ARGS=...`.
