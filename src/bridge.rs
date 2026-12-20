@@ -233,11 +233,11 @@ fn ui_store(key: &str, value: &str) {
 
 // State of fili-theme ("light" or "dark"), like FiliTheme.qml of the fili-shell
 fn read_light() -> bool {
-    std::fs::read_to_string(state_dir().join("theme")).map(|t| t.trim() == "light").unwrap_or(false)
+    std::fs::read_to_string(state_dir().join("theme")).is_ok_and(|t| t.trim() == "light")
 }
 
 fn read_accent() -> String {
-    std::fs::read_to_string(state_dir().join("accent")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "default".into())
+    std::fs::read_to_string(state_dir().join("accent")).map_or_else(|_| "default".into(), |t| t.trim().to_string())
 }
 
 pub fn args() -> Vec<String> {
@@ -249,19 +249,11 @@ pub fn args() -> Vec<String> {
 fn watch_dir(dir: PathBuf, then: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0
-            || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) } < 0
-        {
+        let Some(mut events) = crate::sys::inotify(&dir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) else {
             return;
-        }
+        };
         let mut buf = [0u8; 4096];
-        loop {
-            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 || !then() {
-                return;
-            }
-        }
+        while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) && then() {}
     });
 }
 
@@ -310,6 +302,8 @@ impl cxx_qt::Initialize for qobject::Fili {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Fili {
     pub fn reply(&self, id: i32, answer: &QString) {
         crate::ctl::reply(id, &answer.to_string());
@@ -381,7 +375,7 @@ impl qobject::Fili {
     }
 
     pub fn logs(&self, since: i32) -> QString {
-        let (seq, entries) = crate::logs::since(since.max(0) as u64);
+        let (seq, entries) = crate::logs::since(u64::from(since.max(0).unsigned_abs()));
         QString::from(&serde_json::json!({ "seq": seq, "entries": entries }).to_string())
     }
 
@@ -466,13 +460,14 @@ static FETCHED: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Defau
 /// `git fetch` of the repositories not asked lately, a few at a time; true when one of them could be read
 fn fetch_stale(repos: &[serde_json::Value]) -> bool {
     let due: Vec<PathBuf> = {
-        let mut seen = FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = FETCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let due: Vec<PathBuf> = repos.iter().filter_map(|r| r["path"].as_str().map(PathBuf::from)).filter(|p| seen.get(p).is_none_or(|t| t.elapsed() >= FETCH_EVERY)).collect();
         seen.extend(due.iter().map(|p| (p.clone(), Instant::now())));
         due
     };
     let mut any = false;
     for group in due.chunks(8) {
+        // Each thread owns its path
         let handles: Vec<_> = group.iter().cloned().map(|p| std::thread::spawn(move || git::fetch(&p))).collect();
         for h in handles {
             any |= h.join().unwrap_or(false);
@@ -483,7 +478,7 @@ fn fetch_stale(repos: &[serde_json::Value]) -> bool {
 
 /// The next scan fetches this repository again (an explicit refresh)
 fn forget_fetch(path: &str) {
-    FETCHED.lock().unwrap_or_else(|e| e.into_inner()).remove(std::path::Path::new(path));
+    FETCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(std::path::Path::new(path));
 }
 
 impl Default for BranchRust {
@@ -496,9 +491,11 @@ impl cxx_qt::Initialize for qobject::Branch {
     fn initialize(self: Pin<&mut Self>) {}
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Branch {
-    fn say(mut self: Pin<&mut Self>, text: String, failed: bool) {
-        self.as_mut().rust_mut().message = QString::from(&text);
+    fn say(mut self: Pin<&mut Self>, text: &str, failed: bool) {
+        self.as_mut().rust_mut().message = QString::from(text);
         self.as_mut().rust_mut().failed = failed;
         self.as_mut().changed();
     }
@@ -514,8 +511,9 @@ impl qobject::Branch {
         let qt = self.qt_thread();
         self.as_mut().set_busy(true);
         std::thread::spawn(move || {
-            let show = |qt: &cxx_qt::CxxQtThread<qobject::Branch>, repos: Vec<serde_json::Value>| {
-                let json = serde_json::Value::Array(repos).to_string();
+            let show = |qt: &cxx_qt::CxxQtThread<qobject::Branch>, repos: &[serde_json::Value]| {
+                // Serialising a slice of values cannot fail
+                let json = serde_json::to_string(repos).unwrap_or_default();
                 let _ = qt.queue(move |mut b| {
                     if b.repos.to_string() != json {
                         b.as_mut().rust_mut().repos = QString::from(&json);
@@ -525,12 +523,12 @@ impl qobject::Branch {
                 });
             };
             let mut repos = cli::scan();
-            show(&qt, repos.clone());
+            show(&qt, &repos);
             // Then what moved on the remotes, and a second answer if something did
             if fetch_stale(&repos) {
                 repos = cli::scan();
-                show(&qt, repos.clone());
-                let _ = qt.queue(|b| b.reload());
+                show(&qt, &repos);
+                let _ = qt.queue(qobject::Branch::reload);
             }
             // The pull requests of the GitHub repositories that have branches waiting (every ten minutes at most): the branches whose
             // pull request is over stop counting, so a second answer follows
@@ -540,7 +538,7 @@ impl qobject::Branch {
                 for h in handles {
                     let _ = h.join();
                 }
-                show(&qt, cli::scan());
+                show(&qt, &cli::scan());
             }
         });
     }
@@ -557,6 +555,7 @@ impl qobject::Branch {
     }
 
     pub fn reload(self: Pin<&mut Self>) {
+        // The worker thread owns its copy: the user may open another repository meanwhile
         let path = self.current.clone();
         if path.is_empty() {
             return;
@@ -615,8 +614,8 @@ impl qobject::Branch {
             let _ = qt.queue(move |mut b| {
                 b.as_mut().rust_mut().busy = false;
                 match result {
-                    Ok(default) => b.as_mut().say(i18n::trf("%1 merged into %2 (nothing was pushed)", &[&branch, &default]), false),
-                    Err(e) => b.as_mut().say(e, true),
+                    Ok(default) => b.as_mut().say(&i18n::trf("%1 merged into %2 (nothing was pushed)", &[&branch, &default]), false),
+                    Err(e) => b.as_mut().say(&e, true),
                 }
                 b.as_mut().scan();
                 b.reload();
@@ -637,8 +636,8 @@ impl qobject::Branch {
             let _ = qt.queue(move |mut b| {
                 b.as_mut().rust_mut().busy = false;
                 match result {
-                    Ok(d) => b.as_mut().say(i18n::trf("%1 deleted", &[&d.name]), false),
-                    Err(e) => b.as_mut().say(e, true),
+                    Ok(d) => b.as_mut().say(&i18n::trf("%1 deleted", &[&d.name]), false),
+                    Err(e) => b.as_mut().say(&e, true),
                 }
                 b.as_mut().scan();
                 b.reload();
@@ -652,37 +651,38 @@ impl qobject::Branch {
         std::thread::spawn(move || {
             let repo = std::path::PathBuf::from(&path);
             let Some(command) = checks::detect(&repo) else {
-                let _ = qt.queue(|b| b.say(i18n::tr("This repository has no test command (make check, make test, cargo test)").to_string(), true));
+                let _ = qt.queue(|b| b.say(i18n::tr("This repository has no test command (make check, make test, cargo test)"), true));
                 return;
             };
             let (ok, sha, err) = git::git(&repo, &["rev-parse", "--verify", &branch]);
             if !ok {
-                let _ = qt.queue(move |b| b.say(err, true));
+                let _ = qt.queue(move |b| b.say(&err, true));
                 return;
             }
             // the sidebar shows it running at once
+            // A second handle and owned copies for the thread that runs the tests
             let slow = qt.clone();
             let started = std::thread::spawn({
                 let (repo, sha, command) = (repo.clone(), sha.clone(), command.clone());
                 move || checks::run_local(&repo, &sha, &command)
             });
             std::thread::sleep(std::time::Duration::from_millis(400));
-            let _ = slow.queue(|b| b.reload());
+            let _ = slow.queue(qobject::Branch::reload);
             let _ = started.join();
-            let _ = qt.queue(|b| b.reload());
+            let _ = qt.queue(qobject::Branch::reload);
         });
     }
 
     pub fn undo_merge(mut self: Pin<&mut Self>) -> bool {
         match journal::undo() {
             Ok(done) => {
-                self.as_mut().say(done, false);
+                self.as_mut().say(&done, false);
                 self.as_mut().scan();
                 self.reload();
                 true
             }
             Err(e) => {
-                self.say(e, true);
+                self.say(&e, true);
                 false
             }
         }
@@ -693,7 +693,7 @@ impl qobject::Branch {
     }
 
     pub fn startup_open(&self) -> QString {
-        QString::from(&std::env::var("FILI_BRANCH_OPEN").unwrap_or_default())
+        QString::from(crate::OPEN.get().map_or("", String::as_str))
     }
 
     pub fn clear_message(mut self: Pin<&mut Self>) {

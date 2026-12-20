@@ -50,11 +50,11 @@ fn key(repo: &Path, sha: &str) -> String {
 }
 
 fn read_all() -> Map<String, Value> {
-    fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default()
 }
 
 fn store(k: &str, entry: Value) {
-    let _guard = lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut all = read_all();
     all.insert(k.to_string(), entry);
     // the file stays small: the 400 newest results
@@ -93,18 +93,18 @@ pub fn detect(repo: &Path) -> Option<String> {
 /// asked for them), then the checks of GitHub when the branch is pushed.
 pub fn status(repo: &Path, slug: Option<&str>, sha: &str, pushed: bool) -> Value {
     let k = key(repo, sha);
-    if running().lock().unwrap_or_else(|e| e.into_inner()).contains(&k) {
+    if running().lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&k) {
         return json!({ "state": "running", "source": "local" });
     }
-    let all = read_all();
-    if let Some(e) = all.get(&k) {
-        return e.clone();
+    // An owned copy of the file: the entry is moved out of it
+    let mut all = read_all();
+    if let Some(e) = all.remove(&k) {
+        return e;
     }
-    if pushed && slug.is_some() {
-        if let Some(e) = all.get(&format!("ci|{sha}")) {
-            return e.clone();
+    if pushed && slug.is_some()
+        && let Some(e) = all.remove(&format!("ci|{sha}")) {
+            return e;
         }
-    }
     json!({ "state": "none" })
 }
 
@@ -176,7 +176,7 @@ pub fn prs_stale(slug: Option<&str>, ttl: u64) -> bool {
 pub fn pr_of(slug: Option<&str>, branch: &str) -> Value {
     let Some(slug) = slug else { return Value::Null };
     let name = branch.strip_prefix("origin/").unwrap_or(branch);
-    read_all().get(&format!("prs|{slug}")).and_then(|e| e["map"].get(name)).cloned().unwrap_or(Value::Null)
+    read_all().remove(&format!("prs|{slug}")).and_then(|mut e| e.get_mut("map").and_then(|m| m.get_mut(name)).map(Value::take)).unwrap_or(Value::Null)
 }
 
 /// The pull request is over (merged or closed) and the branch has not moved since: nothing is waiting on it any more
@@ -205,7 +205,8 @@ pub fn verdict(lines: &str) -> (&'static str, String) {
 /// Blocks until it ends (twenty minutes at most); the build output of cargo is kept per repository so a second run is fast.
 pub fn run_local(repo: &Path, sha: &str, command: &str) {
     let k = key(repo, sha);
-    if !running().lock().unwrap_or_else(|e| e.into_inner()).insert(k.clone()) {
+    // The key stays in the set while the run lasts, and names the result afterwards
+    if !running().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(k.clone()) {
         return;
     }
     let started = now();
@@ -234,7 +235,7 @@ pub fn run_local(repo: &Path, sha: &str, command: &str) {
                         }
                         String::from_utf8_lossy(&s).into_owned()
                     });
-                    let deadline = std::time::Instant::now() + Duration::from_secs(20 * 60);
+                    let deadline = std::time::Instant::now() + Duration::from_mins(20);
                     let status = loop {
                         match c.try_wait() {
                             Ok(Some(s)) => break Some(s.success()),
@@ -264,11 +265,11 @@ pub fn run_local(repo: &Path, sha: &str, command: &str) {
     let _ = fs::remove_dir_all(&tmp);
     let _ = git::git(repo, &["worktree", "prune"]);
     store(&k, entry);
-    running().lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+    running().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&k);
 }
 
 fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 #[cfg(test)]

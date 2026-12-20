@@ -2,6 +2,9 @@
 // command it works without one: list, show, test, merge, undo (scripts and the assistant use them), ctl (commands to an open window).
 use fili_ui as _;
 
+// The cxx-qt bridge: its generated glue is unsafe by nature (cxx-qt-build accepts no attribute on the bridge itself, hence
+// on the module); the hand-written code of the file has no unsafe block. The generated constructor returns a Box.
+#[allow(unsafe_code, clippy::unnecessary_box_returns)]
 mod bridge;
 mod checks;
 mod cli;
@@ -14,8 +17,14 @@ mod logs;
 mod settings;
 mod theme;
 mod window;
+// The FFI calls without a safe wrapper (libc, a Qt symbol): the only unsafe code outside the cxx-qt bridge
+#[allow(unsafe_code)]
+mod sys;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+
+/// The repository given on the command line, opened by the window at start (QML asks for it once it is loaded)
+pub static OPEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -61,8 +70,7 @@ fn main() {
             window::focus_pid(*pid);
             return;
         }
-        // SAFETY: nothing else runs yet, the application is not started
-        unsafe { std::env::set_var("FILI_BRANCH_OPEN", &abs) };
+        let _ = OPEN.set(abs);
     }
     // One window: a second launch brings the open one to the front
     if let Some(pid) = ctl::windows().first()
@@ -133,7 +141,7 @@ mod tests {
         for (i, l) in lines.iter().enumerate() {
             // Declarations of the extern block end with ";" (the functions of the impl blocks end with "{")
             let Some(rest) = l.strip_prefix("fn ").filter(|_| l.ends_with(';')) else { continue };
-            let rust = rest.split('(').next().unwrap_or("");
+            let rust_name = rest.split('(').next().unwrap_or("");
             let mut attrs = Vec::new();
             let mut j = i;
             while j > 0 && lines[j - 1].starts_with("#[") {
@@ -144,20 +152,20 @@ mod tests {
             let camel = {
                 let mut out = String::new();
                 let mut up = false;
-                for c in rust.chars() {
+                for c in rust_name.chars() {
                     if c == '_' {
-                        up = true
+                        up = true;
                     } else if up {
                         out.extend(c.to_uppercase());
-                        up = false
+                        up = false;
                     } else {
-                        out.push(c)
+                        out.push(c);
                     }
                 }
                 out
             };
             let ok = attrs.iter().any(|a| *a == "#[qinvokable]" || a.starts_with("#[qsignal"));
-            exposed.insert(cxx.map(String::from).unwrap_or(camel), ok);
+            exposed.insert(cxx.map_or(camel, String::from), ok);
         }
         for entry in fs::read_dir(format!("{}/qml", env!("CARGO_MANIFEST_DIR"))).unwrap() {
             let path = entry.unwrap().path();
@@ -165,11 +173,10 @@ mod tests {
             for obj in ["Fili.", "git."] {
                 for (i, _) in text.match_indices(obj) {
                     let name: String = text[i + obj.len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    if text[i + obj.len() + name.len()..].starts_with('(') {
-                        if let Some(false) = exposed.get(&name) {
+                    if text[i + obj.len() + name.len()..].starts_with('(')
+                        && let Some(false) = exposed.get(&name) {
                             panic!("{}: {obj}{name}() is called but not exposed to QML (missing #[qinvokable])", path.display());
                         }
-                    }
                 }
             }
         }
