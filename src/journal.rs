@@ -10,7 +10,7 @@ fn file() -> PathBuf {
     PathBuf::from(std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{home}/.local/state"))).join("filigrane/fili-branch/last-merge.json")
 }
 
-fn write(v: Value) {
+fn write(v: &Value) {
     let f = file();
     if let Some(d) = f.parent() {
         let _ = fs::create_dir_all(d);
@@ -19,11 +19,11 @@ fn write(v: Value) {
 }
 
 pub fn record(repo: &str, default: &str, branch: &str, before: &str, after: &str) {
-    write(json!({ "kind": "merge", "repo": repo, "default": default, "branch": branch, "before": before, "after": after }));
+    write(&json!({ "kind": "merge", "repo": repo, "default": default, "branch": branch, "before": before, "after": after }));
 }
 
 pub fn record_delete(repo: &str, d: &crate::git::Deleted) {
-    write(json!({ "kind": "delete", "repo": repo, "branch": d.name, "sha": d.sha, "local": d.local, "remote": d.remote }));
+    write(&json!({ "kind": "delete", "repo": repo, "branch": d.name, "sha": d.sha, "local": d.local, "remote": d.remote }));
 }
 
 pub fn last() -> Option<Value> {

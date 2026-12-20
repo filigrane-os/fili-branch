@@ -1,7 +1,7 @@
 //! The command line: what the window does, without it (scripts, the assistant). `fili-branch help` lists the commands.
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{checks, git, journal, settings};
 
@@ -96,9 +96,7 @@ pub fn scan() -> Vec<Value> {
     let repos = git::discover(&git::roots(), settings::depth());
     let handles: Vec<_> = repos.into_iter().map(|r| std::thread::spawn(move || git::summary(&r))).collect();
     let mut out: Vec<Value> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
-    out.sort_by(|a, b| {
-        let key = |v: &Value| (std::cmp::Reverse(v["unmerged"].as_u64().unwrap_or(0) > 0), v["name"].as_str().unwrap_or("").to_lowercase());
-        key(a).cmp(&key(b))
-    });
-    json!(out).as_array().cloned().unwrap_or_default()
+    // The lowercase name is made once per repository, not at each comparison
+    out.sort_by_cached_key(|v| (std::cmp::Reverse(v["unmerged"].as_u64().unwrap_or(0) > 0), v["name"].as_str().unwrap_or("").to_lowercase()));
+    out
 }

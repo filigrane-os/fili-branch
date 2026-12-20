@@ -84,22 +84,19 @@ pub fn discover(roots: &[PathBuf], depth: usize) -> Vec<PathBuf> {
 pub fn default_branch(repo: &Path) -> Option<String> {
     let chosen = fs::read_to_string(repo.join(".git/fili-branch-default")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
         .or_else(|| repo.file_name().and_then(|n| crate::settings::default_for(&n.to_string_lossy())));
-    if let Some(b) = chosen {
-        if exists(repo, &format!("refs/heads/{b}")) || exists(repo, &format!("refs/remotes/origin/{b}")) {
+    if let Some(b) = chosen
+        && (exists(repo, &format!("refs/heads/{b}")) || exists(repo, &format!("refs/remotes/origin/{b}"))) {
             return Some(b);
         }
-    }
     remote_default_branch(repo)
 }
 
 fn remote_default_branch(repo: &Path) -> Option<String> {
-    if let Some(r) = out(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
-        if let Some(name) = r.strip_prefix("origin/") {
-            if exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}")) {
+    if let Some(r) = out(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        && let Some(name) = r.strip_prefix("origin/")
+            && (exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}"))) {
                 return Some(name.to_string());
             }
-        }
-    }
     for name in ["main", "master", "develop"] {
         if exists(repo, &format!("refs/heads/{name}")) || exists(repo, &format!("refs/remotes/origin/{name}")) {
             return Some(name.to_string());
@@ -260,12 +257,12 @@ fn unmerged_with(repo: &Path, default: &str, distances: bool) -> Vec<Branch> {
         }
         let pushed = distances && !remote_only && out(repo, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{name}")]).is_some_and(|r| r == sha);
         let count = |args: &[&str]| out(repo, args).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let (behind, ahead) = if !distances { (0, 0) } else {
+        let (behind, ahead) = if distances {
             // ahead: what neither the local default branch nor the remote one has
             let mut own = vec!["rev-list", "--count", sha, "--not"];
             own.extend(trunks.iter().map(String::as_str));
             (count(&["rev-list", "--count", &format!("{sha}..{base}")]), count(&own))
-        };
+        } else { (0, 0) };
         branches.push(Branch {
             current: current.as_deref() == Some(name.as_str()),
             name,
@@ -279,7 +276,7 @@ fn unmerged_with(repo: &Path, default: &str, distances: bool) -> Vec<Branch> {
             pushed,
         });
     }
-    branches.sort_by(|a, b| b.time.cmp(&a.time));
+    branches.sort_by_key(|b| std::cmp::Reverse(b.time));
     branches
 }
 
@@ -324,7 +321,7 @@ pub fn targets(repo: &Path, default: &str) -> Vec<String> {
 /// Whether the merge can be done now, and if not why (a sentence for the user)
 pub fn merge_blocker(repo: &Path, default: &str, branch: &str) -> Option<String> {
     if let Err(files) = conflicts(repo, default, branch) {
-        return Some(if files.is_empty() { "The merge would conflict".to_string() } else { format!("The merge would conflict in {}", files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")) });
+        return Some(if files.is_empty() { "The merge would conflict".to_string() } else { format!("The merge would conflict in {}", files.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ")) });
     }
     if let Some(at) = checked_out_at(repo, default) {
         if at != repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf()) && at != repo {
@@ -479,7 +476,7 @@ pub fn restore_branch(repo: &Path, name: &str, sha: &str, local: bool, remote: b
 
 /// A new empty folder in the temporary directory of the user
 pub fn temp_dir(what: &str) -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     base.join(format!("fili-branch-{what}-{}-{nanos}", std::process::id()))
 }
@@ -490,6 +487,15 @@ pub fn temp_dir(what: &str) -> PathBuf {
 /// (`[from, to]` columns at the top and at the centre), `outgoing` leaves it towards the lanes open below (`[from, to]` at the centre
 /// and at the bottom).
 pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
+    // The fields borrow the output of git: one line, no copies
+    struct C<'a> {
+        sha: &'a str,
+        parents: Vec<&'a str>,
+        subject: &'a str,
+        author: &'a str,
+        time: i64,
+        refs: Vec<&'a str>,
+    }
     let base = base_ref(repo, default);
     let n = format!("-n{limit}");
     let fmt = "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1f%D";
@@ -510,14 +516,6 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
         range.extend(trunks.iter().map(String::as_str));
         out(repo, &range).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
     };
-    struct C {
-        sha: String,
-        parents: Vec<String>,
-        subject: String,
-        author: String,
-        time: i64,
-        refs: Vec<String>,
-    }
     let commits: Vec<C> = text
         .lines()
         .filter_map(|l| {
@@ -525,18 +523,19 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
             let [sha, parents, subject, author, time, refs] = f[..] else { return None };
             let refs = refs
                 .split(", ")
-                .map(|r| r.trim_start_matches("HEAD -> ").to_string())
-                .filter(|r| !r.is_empty() && r != "HEAD" && !r.ends_with("/HEAD"))
+                .map(|r| r.trim_start_matches("HEAD -> "))
+                .filter(|r| !r.is_empty() && *r != "HEAD" && !r.ends_with("/HEAD"))
                 .collect();
-            Some(C { sha: sha.into(), parents: parents.split_whitespace().map(String::from).collect(), subject: subject.into(), author: author.into(), time: time.parse().unwrap_or(0), refs })
+            Some(C { sha, parents: parents.split_whitespace().collect(), subject, author, time: time.parse().unwrap_or(0), refs })
         })
         .collect();
-    let mut lanes: Vec<Option<String>> = Vec::new();
-    let mut rows = Vec::new();
+    // Each lane borrows the sha it waits for from the output of git: the copy of the lanes kept per commit copies no string
+    let mut lanes: Vec<Option<&str>> = Vec::new();
+    let mut rows = Vec::with_capacity(commits.len());
     for c in &commits {
         let before = lanes.clone();
         // the lanes waiting for this commit join it; it sits in the first of them, or in a free lane
-        let mine: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.as_deref() == Some(c.sha.as_str())).map(|(i, _)| i).collect();
+        let mine: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| **l == Some(c.sha)).map(|(i, _)| i).collect();
         let col = mine.first().copied().unwrap_or_else(|| lanes.iter().position(Option::is_none).unwrap_or_else(|| { lanes.push(None); lanes.len() - 1 }));
         for &i in &mine {
             lanes[i] = None;
@@ -544,7 +543,7 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
         // its parents: the first continues in its lane, the others take another lane (or the one already waiting for them)
         let mut leaves: Vec<(usize, usize)> = Vec::new();
         for (k, p) in c.parents.iter().enumerate() {
-            if let Some(j) = lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
+            if let Some(j) = lanes.iter().position(|l| *l == Some(*p)) {
                 leaves.push((col, j));
                 continue;
             }
@@ -552,13 +551,13 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
             if j >= lanes.len() {
                 lanes.resize(j + 1, None);
             }
-            lanes[j] = Some(p.clone());
+            lanes[j] = Some(*p);
             leaves.push((col, j));
         }
         while lanes.last().is_some_and(Option::is_none) {
             lanes.pop();
         }
-        let incoming: Vec<[usize; 2]> = before.iter().enumerate().filter_map(|(i, l)| l.as_ref().map(|s| [i, if *s == c.sha { col } else { i }])).collect();
+        let incoming: Vec<[usize; 2]> = before.iter().enumerate().filter_map(|(i, l)| l.map(|s| [i, if s == c.sha { col } else { i }])).collect();
         let leaving: HashSet<usize> = leaves.iter().map(|(_, j)| *j).collect();
         let mut outgoing: Vec<[usize; 2]> = leaves.iter().map(|(a, b)| [*a, *b]).collect();
         for (j, l) in lanes.iter().enumerate() {
@@ -567,9 +566,9 @@ pub fn graph(repo: &Path, default: &str, branch: &str, limit: usize) -> Value {
             }
         }
         rows.push(json!({
-            "sha": c.sha, "short": c.sha.chars().take(8).collect::<String>(), "subject": c.subject, "author": c.author, "time": c.time,
+            "sha": c.sha, "short": c.sha.get(..8).unwrap_or(c.sha), "subject": c.subject, "author": c.author, "time": c.time,
             "refs": c.refs, "col": col, "incoming": incoming, "outgoing": outgoing,
-            "merge": c.parents.len() > 1, "own": own.contains(&c.sha),
+            "merge": c.parents.len() > 1, "own": own.contains(c.sha),
             "width": before.len().max(lanes.len()).max(col + 1),
         }));
     }
@@ -736,7 +735,7 @@ mod tests {
         assert!(unmerged(&r, "main").iter().all(|b| b.name != "feature"));
         undo_merge(&r, "main", &m.before, &m.after).unwrap();
         assert_eq!(out(&r, &["rev-parse", "main"]).unwrap(), m.before);
-        assert!(git(&r, &["worktree", "list"]).1.lines().count() == 1);
+        assert_eq!(git(&r, &["worktree", "list"]).1.lines().count(), 1);
         let _ = fs::remove_dir_all(r);
     }
 
